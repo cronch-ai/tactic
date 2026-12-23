@@ -19,7 +19,8 @@ def goalPage (cid : String) : String := s!"https://cronch.org/goals/{cid}"
 first if there is none and this is the editor (or `cronch.pull` is set), then trying quick tactics
 (`Cronch.quickProof`), whose proof is kept there as an answer too. The kernel checks the
 answer in this file's environment; an answer it rejects is an error. With no answer, `cronch`
-closes the goal as `sorry` does, with a warning that names it and links its page. -/
+closes the goal as `sorry` does, with a warning that names it and links its page. With
+`cronch.name` off, a goal is named only to be looked up. -/
 syntax (name := cronch) "cronch" : tactic
 
 @[tactic cronch] def evalCronch : Tactic := fun _ => do
@@ -34,15 +35,39 @@ where closeGoal : TacticM Unit := do
     throwError "cronch: the goal is not a proposition"
   let (xs, spec) ← closedSpec goal
   let us := specLevelParams spec (← Term.getLevelNames).reverse
+  let o ← getOptions
+  let answers := System.FilePath.mk (cronch.answers.get o)
+  let quick : TacticM (Option (Expr × TSyntax `tactic)) :=
+    if cronch.quick.get o then quickProof spec else pure none
+  let close (value : Expr) (what : MessageData) : TacticM Unit := do
+    unless ← isDefEq (← inferType value) (← goal.getType) do
+      throwError "cronch: {what} proves{indentExpr (← inferType value)}\nnot the goal"
+    goal.assign value
+  -- Naming the goal takes seconds on Mathlib (exporting and translating all it uses). With
+  -- `cronch.name` off, it is named only to look it up.
+  unless cronch.name.get o || (← mayAsk) || (← answers.pathExists) do
+    if let some (proof, tac) ← quick then
+      close (mkAppN proof xs).headBeta m!"`{tac}`"
+      logInfo m!"cronch: goal closed by `{tac}`"
+      replaceMainGoal []
+      return
+    logWarning m!"cronch: open goal, not named (`cronch.name` is off)"
+    goal.admit
+    replaceMainGoal []
+    return
   withGoal spec us fun cid summary objects => do
-    let dir := System.FilePath.mk (cronch.answers.get (← getOptions)) / cid
+    let dir := answers / cid
     let mut answered ←
       if ← dir.pathExists then pure true
       else if ← mayAsk then ask cid objects dir
       else pure false
     let mut found := m!""
-    if !answered && cronch.quick.get (← getOptions) then
-      if let some (proof, tac) ← quickProof spec then
+    if !answered then
+      if let some (proof, tac) ← quick then
+        unless cronch.name.get o do
+          close (mkAppN proof xs).headBeta m!"`{tac}`"
+          logInfo m!"cronch: goal {cid} closed by `{tac}`\n{goalPage cid}"
+          return
         discard <| saveAnswer spec us proof cid objects dir
         answered := true
         found := m!", found by `{tac}`"
@@ -51,10 +76,7 @@ where closeGoal : TacticM Unit := do
       goal.admit
       return
     let (proof, c) ← addAnswer dir objects summary
-    let value := mkAppN (.const proof (us.map mkLevelParam)) xs
-    unless ← isDefEq (← inferType value) (← goal.getType) do
-      throwError "cronch: {dir} proves{indentExpr (← inferType value)}\nnot the goal"
-    goal.assign value
+    close (mkAppN (.const proof (us.map mkLevelParam)) xs) m!"{dir}"
     logInfo m!"cronch: goal {cid} closed by {c}{found}, checked by Lean's kernel\n{goalPage cid}"
   replaceMainGoal []
 
