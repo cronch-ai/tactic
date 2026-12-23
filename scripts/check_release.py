@@ -3,6 +3,7 @@ already tagged is never changed (a change after a release bumps the version).
 
 python3 scripts/check_release.py            checks
 python3 scripts/check_release.py --version  prints the version
+python3 scripts/check_release.py --protocol prints the protocol version protocol-release pins
 """
 
 import pathlib, re, subprocess, sys, tomllib
@@ -17,8 +18,19 @@ def version() -> str:
     return v
 
 
+def protocol_version() -> str:
+    v = (root / "protocol-release").read_text().splitlines()[0].strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", v):
+        sys.exit(f"protocol-release: version {v!r} is not MAJOR.MINOR.PATCH")
+    return v
+
+
 def main():
+    if sys.argv[1:] == ["--protocol"]:
+        print(protocol_version())
+        return
     v = version()
+    protocol_version()
     if sys.argv[1:] == ["--version"]:
         print(v)
         return

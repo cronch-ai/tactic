@@ -88,13 +88,15 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.3.0"
+rev = "v0.9.1"
 ```
 
-The tactic runs two release assets of cronch-ai/protocol, at the version `protocol-release` pins:
-`cronch-lean4-translate` and `cronch-compose`. Put them on `PATH`, or name them with `set_option
-cronch.translate` and `cronch.compose`. `scripts/protocol.sh` downloads and checks them. To ask a
-node, the editor also needs the helper: `cargo install --path helper` (or `cronch.helper`).
+The tactic has its own version. Each release's notes open with the protocol version it speaks,
+the one `protocol-release` pins. The tactic runs two release assets of cronch-ai/protocol, at that
+version: `cronch-lean4-translate` and `cronch-compose`. Put them on `PATH`, or name them with
+`set_option cronch.translate` and `cronch.compose`. `scripts/protocol.sh` downloads and checks
+them. To ask a node, the editor also needs the helper: `cargo install --path helper` (or
+`cronch.helper`).
 
 ## Test
 
