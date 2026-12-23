@@ -27,8 +27,9 @@ def builtins : List Name := [
 
 /-- `∀ xs, T` for the goal `mvar`, where `xs` are the local variables `T` uses, with the ones
 their types use, in context order: the binders the translator closes a hole over. A `let` variable is closed over by its type,
-as the translator does. Fails on a goal that still has metavariables. -/
-def closedSpec (mvar : MVarId) : MetaM Expr := mvar.withContext do
+as the translator does. Fails on a goal that still has metavariables. Also gives `xs`, so that
+`spec` applied to them is the goal again. -/
+def closedSpec (mvar : MVarId) : MetaM (Array Expr × Expr) := mvar.withContext do
   let t ← instantiateMVars (← mvar.getType)
   if t.hasMVar then
     throwError "cronch: the goal still has metavariables (or universes not yet named); \
@@ -50,7 +51,7 @@ def closedSpec (mvar : MVarId) : MetaM Expr := mvar.withContext do
     let d := xs[i]!
     let ty := (← instantiateMVars d.type).abstract (fvars.extract 0 i)
     spec := .forallE d.userName ty spec d.binderInfo
-  return spec
+  return (fvars, spec)
 
 /-- The universe parameters `spec` uses, in the order the declaration being elaborated declares
 them (user names first, in their order, then the rest sorted, as Lean orders them). -/
@@ -64,27 +65,32 @@ def specLevelParams (spec : Expr) (declared : List Name) : List Name :=
 def exportSpec (spec : Expr) (us : List Name) (aux : Name) : MetaM String := do
   let value ← mkSorry spec false
   withoutModifyingEnv do
-    addDecl <| .thmDecl { name := aux, levelParams := us, type := spec, value }
+    -- Not the file's own `sorry`, so not warned of.
+    withOptions (warn.sorry.set · false) do
+      addDecl <| .thmDecl { name := aux, levelParams := us, type := spec, value }
     let env ← getEnv
     let (out, _) ← IO.FS.withIsolatedStreams (LeanExport.dumpEnv env (builtins ++ [aux]))
     return out
 
-/-- The goal's CID: `aux`'s goal in the translator's summary. A theorem whose value is `sorry`
-alone has one goal, its own, which is also its hole. -/
-def goalCid (spec : Expr) (us : List Name) : MetaM String := do
+/-- What translating `spec` makes, which `k` is given: the goal's CID, the translator's summary,
+and the directory of the objects it wrote, which lasts until `k` returns. A theorem whose value is
+`sorry` alone has one goal, its own, which is also its hole. -/
+def withGoal (spec : Expr) (us : List Name)
+    (k : (goal : String) → (summary : Json) → (objects : System.FilePath) → MetaM α) : MetaM α := do
   let aux := `_cronch_goal
   let lines ← exportSpec spec us aux
   let translate := cronch.translate.get (← getOptions)
   IO.FS.withTempDir fun dir => do
     let file := dir / "goal.ndjson"
     IO.FS.writeFile file lines
+    let objects := dir / "objects"
     let out ← IO.Process.output {
-      cmd := translate, args := #[file.toString, (dir / "objects").toString] }
+      cmd := translate, args := #[file.toString, objects.toString] }
     if out.exitCode != 0 then
       throwError "cronch: {translate} failed: {out.stderr}"
     let summary ← IO.ofExcept (Json.parse out.stdout)
     match summary.getObjValD "refs" |>.getObjValD aux.toString with
-    | .arr #[.str "value", _, .str g] => return g
+    | .arr #[.str "value", _, .str g] => k g summary objects
     | r => throwError "cronch: no goal for the statement in the translator's summary: {r}"
 
 end Cronch

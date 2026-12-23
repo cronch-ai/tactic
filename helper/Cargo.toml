@@ -1,0 +1,17 @@
+[package]
+name = "cronch-helper"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "What the `cronch` tactic asks a node: the answer to a goal, and every object it needs to check it"
+
+[[bin]]
+name = "cronch"
+path = "src/main.rs"
+
+[dependencies]
+# The protocol release `protocol-release` pins.
+cronch-protocol = { git = "https://github.com/cronch-ai/protocol", tag = "v0.16.12" }
+getrandom = "0.3"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }

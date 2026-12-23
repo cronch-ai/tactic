@@ -32,5 +32,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - run: lake build --wfail
-      - name: by cronch names the goal a fill makes
+      - name: The helper
+        run: cargo build --release --locked --manifest-path helper/Cargo.toml
+      - name: by cronch names the goal a fill makes, and closes it with a node's answer
         run: python3 scripts/test.py

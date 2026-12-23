@@ -25,7 +25,7 @@ def main():
     tags = subprocess.run(["git", "tag", "--list", "v*"], capture_output=True, text=True, cwd=root).stdout.split()
     if f"v{v}" in tags:
         changed = subprocess.run(["git", "diff", "--quiet", f"v{v}", "HEAD", "--", "Cronch", "Cronch.lean",
-                                  "lakefile.toml", "lean-toolchain", "protocol-release"], cwd=root).returncode
+                                  "lakefile.toml", "lean-toolchain", "protocol-release", "helper"], cwd=root).returncode
         if changed:
             sys.exit(f"v{v} is released and the package changed since: bump the version in lakefile.toml")
     print(f"ok: {v}")
