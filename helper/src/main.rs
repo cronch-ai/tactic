@@ -4,9 +4,13 @@
 //!
 //! Sends the node an unsigned `solve` of `<goal>`, read from `<objects dir>/<goal>`, as the
 //! translator wrote it. A node answers an unsigned `solve` from its store only, by identity, and
-//! starts no task. If it answers with a construction, the goals that construction cites are
-//! solved the same way, and so on, and every object they reach that `<objects dir>` lacks is
-//! fetched by its CID. Then `<answer dir>` is written, all at once:
+//! starts no task. The `solve` carries the objects in `<objects dir>` that the goal links, at any
+//! depth, except those a language in the node's descriptor reaches, which the node has already
+//! (protocol `docs/2026-12-23-solve-carries-objects.md`). For a goal about a definition of the
+//! file, say `double`, that is the definition, so the node can read the goal, keep it and give it
+//! a page, though no node has read the file. If the node answers with a construction, the goals
+//! that construction cites are solved the same way, and so on, and every object they reach that
+//! `<objects dir>` lacks is fetched by its CID. Then `<answer dir>` is written, all at once:
 //!
 //! - `pairs`: one line `<construction> <goal>` per goal, a cited goal's line before the lines of
 //!   the goals that cite it, `<goal>`'s line last (the pairs file of `cronch-compose`);
@@ -16,6 +20,7 @@
 //! answer for `<goal>` or for a goal its answer cites. Nothing here is trusted: the tactic checks
 //! the answer with Lean's kernel before it uses it.
 
+use cronch_protocol::http::{Descriptor, WELL_KNOWN};
 use cronch_protocol::{accept, Call, Envelope, Hash, Object, Outcome, Payload, Solve};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +39,7 @@ fn main() {
                 fetched: BTreeMap::new(),
                 answered: BTreeSet::new(),
                 pairs: Vec::new(),
+                languages: None,
             };
             match asker.answer(&goal) {
                 Ok(true) => {
@@ -61,6 +67,8 @@ struct Asker {
     answered: BTreeSet<Hash>,
     /// `(construction, goal)`, cited goals first.
     pairs: Vec<(Hash, Hash)>,
+    /// The languages in the node's descriptor, once read: none if it has no descriptor.
+    languages: Option<BTreeSet<Hash>>,
 }
 
 impl Asker {
@@ -73,7 +81,9 @@ impl Asker {
         let Object::Goal(g) = self.object(goal)? else {
             return Err(format!("{goal} isn't a goal"));
         };
-        let construction = match self.call(Call::Solve(Solve::new(g)))? {
+        let carried = self.carried(goal)?;
+        let solve = Solve::carrying(g, carried).map_err(|e| format!("{goal}: {e:?}"))?;
+        let construction = match self.call(Call::Solve(solve))? {
             Outcome::Object(o @ Object::Construction(_)) => o,
             Outcome::Object(_) => return Err(format!("the node answered {goal} with no construction")),
             _ => return Ok(false),
@@ -93,6 +103,61 @@ impl Asker {
         Ok(true)
     }
 
+    /// The objects in `local` that `goal` reaches, except `goal` and the objects a language of the
+    /// node reaches. Empty if `goal` isn't local: then it came from the node.
+    fn carried(&mut self, goal: &Hash) -> Result<Vec<Object>, String> {
+        let languages: Vec<Hash> = self.languages().iter().copied().collect();
+        let known = self.local_reach(languages);
+        let Some(g) = self.local(goal)? else { return Ok(Vec::new()) };
+        let mut carried = Vec::new();
+        for h in self.local_reach(g.links()) {
+            if !known.contains(&h) {
+                carried.extend(self.local(&h)?);
+            }
+        }
+        Ok(carried)
+    }
+
+    /// `from` and every object they reach through objects in `local`.
+    fn local_reach(&self, from: Vec<Hash>) -> BTreeSet<Hash> {
+        let mut todo = from;
+        let mut seen = BTreeSet::new();
+        while let Some(h) = todo.pop() {
+            if seen.insert(h) {
+                if let Ok(Some(o)) = self.local(&h) {
+                    todo.extend(o.links());
+                }
+            }
+        }
+        seen
+    }
+
+    /// The object `h` in `local`, if it's there.
+    fn local(&self, h: &Hash) -> Result<Option<Object>, String> {
+        let Ok(bytes) = std::fs::read(self.local.join(h.to_string())) else { return Ok(None) };
+        if Hash::of(&bytes) != *h {
+            return Err(format!("the object given for {h} is another object"));
+        }
+        Object::decode(&bytes).map(Some).map_err(|e| format!("{h}: {e:?}"))
+    }
+
+    /// The languages the node's descriptor lists, read once from `/.well-known/cronch` at the
+    /// node's origin. A node with no descriptor lists none, so the solve carries every object.
+    fn languages(&mut self) -> &BTreeSet<Hash> {
+        if self.languages.is_none() {
+            let url = format!("{}{WELL_KNOWN}", origin(&self.node));
+            let languages = ureq::get(&url)
+                .call()
+                .ok()
+                .and_then(|mut r| r.body_mut().with_config().limit(1 << 20).read_to_vec().ok())
+                .and_then(|b| Descriptor::decode(&b).ok())
+                .map(|d| d.languages().clone())
+                .unwrap_or_default();
+            self.languages = Some(languages);
+        }
+        self.languages.as_ref().expect("read above")
+    }
+
     /// Fetches every object `from` reaches that is neither local nor fetched yet.
     fn reach(&mut self, from: &Object) -> Result<(), String> {
         let mut todo = from.links();
@@ -107,19 +172,19 @@ impl Asker {
 
     /// The object `h`: local, fetched already, or fetched now.
     fn object(&mut self, h: &Hash) -> Result<Object, String> {
-        let bytes = match std::fs::read(self.local.join(h.to_string())) {
-            Ok(b) => b,
-            Err(_) => match self.fetched.get(h) {
-                Some(b) => b.clone(),
-                None => {
-                    let Outcome::Object(o) = self.call(Call::Fetch(*h))? else {
-                        return Err(format!("the node doesn't serve {h}, which its answer links"));
-                    };
-                    let b = o.encode();
-                    self.fetched.insert(*h, b.clone());
-                    b
-                }
-            },
+        if let Some(o) = self.local(h)? {
+            return Ok(o);
+        }
+        let bytes = match self.fetched.get(h) {
+            Some(b) => b.clone(),
+            None => {
+                let Outcome::Object(o) = self.call(Call::Fetch(*h))? else {
+                    return Err(format!("the node doesn't serve {h}, which its answer links"));
+                };
+                let b = o.encode();
+                self.fetched.insert(*h, b.clone());
+                b
+            }
         };
         if Hash::of(&bytes) != *h {
             return Err(format!("the object given for {h} is another object"));
@@ -148,6 +213,12 @@ impl Asker {
             .cloned()
             .map_err(|m| format!("{} answered another call ({m:?})", self.node))
     }
+}
+
+/// `scheme://authority` of `url`.
+fn origin(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    url[start..].find('/').map_or(url, |i| &url[..start + i])
 }
 
 /// Writes the answer into a new directory beside `dir`, then renames it to `dir`, so a build never
