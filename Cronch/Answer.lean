@@ -109,12 +109,16 @@ partial def eraseBinders (e : Expr) : Expr :=
 
 /-- Whether the file's `a` and `b` are one constant under two names: definitions with the same
 type and value, such as the `_autoParam`s of two fields whose default tactic is the same, which
-translation makes one constant. Either stands for the other. -/
+translation makes one constant; or theorems with the same statement, such as
+`Int.instIsLinearOrder` and `Lean.Grind.instIsLinearOrderInt`, which are one goal, and which the
+kernel takes for each other (proof irrelevance). Either stands for the other. -/
 def twins (env : Environment) (a b : Name) : Bool :=
   a == b || match env.find? a, env.find? b with
     | some (.defnInfo v), some (.defnInfo w) =>
       v.levelParams.length == w.levelParams.length &&
         eraseBinders v.type == eraseBinders w.type && eraseBinders v.value == eraseBinders w.value
+    | some (.thmInfo v), some (.thmInfo w) =>
+      v.levelParams.length == w.levelParams.length && eraseBinders v.type == eraseBinders w.type
     | _, _ => false
 
 /-- `a == b`, where a constant matches its twin (`twins`) and a universe level an equal one
