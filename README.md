@@ -20,8 +20,8 @@ theorem double_even_split (n : Nat) : double n % 2 = 0 := by
 With no answer:
 
 ```
-warning: cronch: open goal bafyreidyyef4jyrsz4z6vup7fgtoknyukcxeyvq2jiym7jz4e4my25bo6q
-https://cronch.org/goals/bafyreidyyef4jyrsz4z6vup7fgtoknyukcxeyvq2jiym7jz4e4my25bo6q
+warning: cronch: open goal bafyreidepqrhfy4cm7jjxffgm7kwarni75z72uz3bkfu6xxpj5m3z2lj54
+https://cronch.org/goals/bafyreidepqrhfy4cm7jjxffgm7kwarni75z72uz3bkfu6xxpj5m3z2lj54
 ```
 
 That CID is the goal a Cronch fill of the same file, with `sorry` there, makes: the protocol
@@ -31,7 +31,7 @@ does the same before the file is ever filled. So any node can be asked about it 
 From a node that holds `theorem two_mul_step : ∀ n : Nat, n + n = 2 * n`, whose goal this is:
 
 ```
-cronch: goal bafyreidyyef4jyrsz4z6vup7fgtoknyukcxeyvq2jiym7jz4e4my25bo6q closed by bafyreihjjxno2tyz7kcgxmnrjfbsdqfxnlex6hestydq7eg4azfz3yy5l4, checked by Lean's kernel
+cronch: goal bafyreidepqrhfy4cm7jjxffgm7kwarni75z72uz3bkfu6xxpj5m3z2lj54 closed by bafyreibufzggnzldh3gvmddb4dzlidj2qvdyfgeqz3uqqs2aqmnowb4xtq, checked by Lean's kernel
 ```
 
 ```mermaid
