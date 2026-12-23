@@ -23,6 +23,12 @@ closes the goal as `sorry` does, with a warning that names it and links its page
 syntax (name := cronch) "cronch" : tactic
 
 @[tactic cronch] def evalCronch : Tactic := fun _ => do
+  -- What `cronch` itself does, naming the goal and checking its answer, isn't the proof's work:
+  -- it has a `maxHeartbeats` of its own, and the declaration's doesn't count it. Each quick
+  -- tactic has its own limit too.
+  let heartbeats ← IO.getNumHeartbeats
+  try withCurrHeartbeats closeGoal finally IO.setNumHeartbeats heartbeats
+where closeGoal : TacticM Unit := do
   let goal ← getMainGoal
   unless ← isProp (← goal.getType) do
     throwError "cronch: the goal is not a proposition"

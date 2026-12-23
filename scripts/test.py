@@ -20,6 +20,9 @@ answer it keeps is the construction that translating the same proof, written by 
 theorem of the goal, makes; a build with quick tactics off closes the goal with that answer; and
 the goal no tactic proves stays open.
 
+Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
+naming either one exceeds, since `cronch`'s own work isn't the declaration's.
+
 python3 scripts/test.py  (after `lake build` and `cargo build --release` in helper/; it takes
 `leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
 """
@@ -238,6 +241,14 @@ def quick():
         yield "axioms", got == want and got != [], f"cronch: {got}, grind by hand: {want}"
 
 
+def heartbeats():
+    """`cronch`'s own work isn't counted against the declaration's `maxHeartbeats`."""
+    with tempfile.TemporaryDirectory() as t:
+        out, ok = tactic(root / "tests/Heartbeats.lean", "cronch.quick=false",
+                         f"cronch.answers={pathlib.Path(t) / 'answers'}")
+        yield "two goals under maxHeartbeats 400", ok and "maximum number of heartbeats" not in out, out
+
+
 def main():
     failed = False
     for path in sorted((root / "tests").glob("*.lean")):
@@ -249,7 +260,7 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
-    for part, checks in [("answers", answers), ("quick", quick)]:
+    for part, checks in [("answers", answers), ("quick", quick), ("heartbeats", heartbeats)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
