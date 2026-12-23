@@ -60,10 +60,11 @@ def specLevelParams (spec : Expr) (declared : List Name) : List Name :=
   let first := declared.filter used.contains
   first ++ ((used.filter (!first.contains ·)).qsort Name.lt).toList
 
-/-- The `lean4export` lines of `spec` as the type of a theorem named `aux` whose value is
-`sorry`, with the built-ins and every constant `spec` uses. -/
-def exportSpec (spec : Expr) (us : List Name) (aux : Name) : MetaM String := do
-  let value ← mkSorry spec false
+/-- The `lean4export` lines of a theorem named `aux` of type `spec` whose value is `value`, or
+`sorry`, with the built-ins and every constant they use. -/
+def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none) :
+    MetaM String := do
+  let value ← match value with | some v => pure v | none => mkSorry spec false
   withoutModifyingEnv do
     -- Not the file's own `sorry`, so not warned of.
     withOptions (warn.sorry.set · false) do
@@ -72,25 +73,34 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) : MetaM String := do
     let (out, _) ← IO.FS.withIsolatedStreams (LeanExport.dumpEnv env (builtins ++ [aux]))
     return out
 
+/-- What translating the `lean4export` lines `lines` makes, which `k` is given: the translator's
+summary, and the directory of the objects it wrote, which lasts until `k` returns. -/
+def withTranslation [Monad m] [MonadFinally m] [MonadLiftT IO m] [MonadLiftT MetaM m]
+    (lines : String) (k : (summary : Json) → (objects : System.FilePath) → m α) : m α := do
+  IO.FS.withTempDir fun dir => do
+    let objects := dir / "objects"
+    let summary ← liftM (m := MetaM) do
+      let translate := cronch.translate.get (← getOptions)
+      let file := dir / "goal.ndjson"
+      IO.FS.writeFile file lines
+      let out ← IO.Process.output {
+        cmd := translate, args := #[file.toString, objects.toString] }
+      if out.exitCode != 0 then
+        throwError "cronch: {translate} failed: {out.stderr}"
+      IO.ofExcept (Json.parse out.stdout)
+    k summary objects
+
 /-- What translating `spec` makes, which `k` is given: the goal's CID, the translator's summary,
 and the directory of the objects it wrote, which lasts until `k` returns. A theorem whose value is
 `sorry` alone has one goal, its own, which is also its hole. -/
-def withGoal (spec : Expr) (us : List Name)
-    (k : (goal : String) → (summary : Json) → (objects : System.FilePath) → MetaM α) : MetaM α := do
+def withGoal [Monad m] [MonadFinally m] [MonadLiftT IO m] [MonadLiftT MetaM m]
+    (spec : Expr) (us : List Name)
+    (k : (goal : String) → (summary : Json) → (objects : System.FilePath) → m α) : m α := do
   let aux := `_cronch_goal
-  let lines ← exportSpec spec us aux
-  let translate := cronch.translate.get (← getOptions)
-  IO.FS.withTempDir fun dir => do
-    let file := dir / "goal.ndjson"
-    IO.FS.writeFile file lines
-    let objects := dir / "objects"
-    let out ← IO.Process.output {
-      cmd := translate, args := #[file.toString, objects.toString] }
-    if out.exitCode != 0 then
-      throwError "cronch: {translate} failed: {out.stderr}"
-    let summary ← IO.ofExcept (Json.parse out.stdout)
+  withTranslation (← liftM (exportSpec spec us aux)) fun summary objects => do
     match summary.getObjValD "refs" |>.getObjValD aux.toString with
     | .arr #[.str "value", _, .str g] => k g summary objects
-    | r => throwError "cronch: no goal for the statement in the translator's summary: {r}"
+    | r => liftM (m := MetaM) <|
+      throwError "cronch: no goal for the statement in the translator's summary: {r}"
 
 end Cronch
