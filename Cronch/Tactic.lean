@@ -52,8 +52,8 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
   -- `cronch.name` off, it is named only to look it up.
   unless cronch.name.get o || (← mayAsk) || (← answers.pathExists) do
     if let some (proof, tac) ← quick then
-      close (mkAppN proof xs).headBeta m!"`{tac}`"
-      logInfo m!"cronch: goal closed by `{tac}`"
+      close (mkAppN proof xs).headBeta m!"`{← oneLine tac}`"
+      logInfo m!"cronch: goal closed by `{← oneLine tac}`"
       replaceMainGoal []
       return
     logWarning m!"cronch: open goal, not named (`cronch.name` is off)"
@@ -70,12 +70,12 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     if !answered then
       if let some (proof, tac) ← quick then
         unless cronch.name.get o do
-          close (mkAppN proof xs).headBeta m!"`{tac}`"
-          logInfo m!"cronch: goal {cid} closed by `{tac}`\n{goalPage cid}"
+          close (mkAppN proof xs).headBeta m!"`{← oneLine tac}`"
+          logInfo m!"cronch: goal {cid} closed by `{← oneLine tac}`\n{goalPage cid}"
           return
         discard <| saveAnswer spec us proof cid objects dir
         answered := true
-        found := m!", found by `{tac}`"
+        found := m!", found by `{← oneLine tac}`"
     unless answered do
       logWarning m!"cronch: open goal {cid}\n{goalPage cid}"
       goal.admit
