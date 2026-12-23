@@ -68,8 +68,39 @@ keeps no names, so `HAdd` and `HMul`, which differ only by names, have one CID, 
 can't say which it means. So does `LT.lt`, whose type names `LT`, one CID with `LE`. The kernel
 decides that the answer's statement is the goal, by unfolding both.
 
-Bounties, private tasks and quick tactics on a node follow the design in cronch-ai/platform
-`docs/2026-12-23-by-cronch.md`.
+### Putting an open goal to others
+
+An open goal offers two code actions, `cronch bounty 10` and `cronch task 1 600`. Either one
+changes only the text; nothing is sent until the line ends in `post`, which the next code action
+adds:
+
+```lean
+theorem by_bounty (n : Nat) : double n = 2 * n := by cronch bounty 10 post
+theorem by_task (n : Nat) : n + n = 2 * n := by cronch task 1 600 post
+```
+
+```
+cronch: posted a bounty of 10000000 budget/v1:iso4217_usd_e6 for bafyrei...: bounty <log> <entry> budget/v1:iso4217_usd_e6 10000000
+cronch: started a private task limited to 1000000 budget/v1:iso4217_usd_e6 and 600 s for bafyrei...: task <job id> ...
+```
+
+- **A bounty** is public: a `solve` of the goal, signed with your key, carrying an `exchange/v1`
+  offer of 10 dollars, posted on the bounty log the node's descriptor lists, with the node as
+  holder. Its answers must pass every checker in `set_option cronch.checkers` (their programs'
+  CIDs, separated by spaces); there is no default, since the checkers are yours to choose.
+- **A private task** is a `solve` of the goal, signed with your key, which the node runs as a job
+  (`jobs/v1`) offered to no one else, limited to 1 dollar (`budget/v1`, the unit required, so a
+  node that doesn't count dollars refuses it) and 600 seconds (`deadline/v1`). Its goal isn't
+  listed, but its answer, once stored, is a public record like any other. Each later run in the
+  editor polls the job, and its answer lands in `.cronch/answers/<goal>/` and is checked as every
+  answer is.
+- **Once per goal**: what was sent is kept in `.cronch/requests/<goal>`. Commit it with
+  `.cronch/answers/`, so no one sends it again. A build never sends anything.
+- Amounts count `set_option cronch.unit`, `budget/v1:iso4217_usd_e6` by default: `10` is 10
+  dollars, `2.5` two and a half. The key is `$HOME/.cronch/key` (or `cronch.key`); the helper makes
+  one there, readable only by you, if there is none.
+
+Quick tactics on a node follow the design in cronch-ai/platform `docs/2026-12-23-by-cronch.md`.
 
 ## Use
 
@@ -79,7 +110,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.3.0"
+rev = "v0.4.0"
 ```
 
 The tactic runs two release assets of cronch-ai/protocol, at the version `protocol-release` pins:
@@ -97,6 +128,7 @@ For each file in `tests/`, the CIDs the tactic prints must equal the holes that 
 the protocol's translator make from the same file with `sorry` for `cronch`. Then the protocol's
 reference node (`tests/node.mjs`, needs Node.js) holds `tests/store/TwoMulStep.lean`, and the
 tactic must close `tests/Holes.lean`'s goal with its answer, asked and then offline, and fail on a
-changed answer; and `grind` must close `tests/Quick.lean`'s goal with no node, with the same
+changed answer; it must post a bounty and start a task once each, from `tests/Request.lean`, and
+close the task's goal with the node's answer on the next run; and `grind` must close `tests/Quick.lean`'s goal with no node, with the same
 construction the protocol's translator makes from that proof written by hand (the checks are
 listed at the top of `scripts/test.py`).
