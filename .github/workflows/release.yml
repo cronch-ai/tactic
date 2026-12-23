@@ -40,8 +40,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PROTOCOL: ${{ steps.version.outputs.protocol }}
-        # The notes open with the protocol release this version speaks (protocol-release), then
-        # GitHub's generated list of merged PRs.
+        # release.json says, for tools, which protocol release this version speaks (protocol-release:
+        # its version and each asset's SHA-256). The notes open with the same version for people,
+        # then GitHub's generated list of merged PRs.
         run: |
-          gh release create "v${{ steps.version.outputs.version }}" --target "$GITHUB_SHA" --generate-notes \
+          python3 scripts/check_release.py --manifest > release.json
+          gh release create "v${{ steps.version.outputs.version }}" release.json --target "$GITHUB_SHA" --generate-notes \
             --notes "Speaks protocol [v$PROTOCOL](https://github.com/cronch-ai/protocol/releases/tag/v$PROTOCOL)."
