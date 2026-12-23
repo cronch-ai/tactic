@@ -48,7 +48,9 @@ flowchart LR
 - **Asking** happens in the editor only (or with `set_option cronch.pull true`): the `cronch`
   helper (`helper/`) sends the node `solve` of the goal, unsigned, which a node answers from its
   store alone. The `solve` carries what the goal links that the node's languages don't reach,
-  such as a definition of your file, so the node can read the goal and give it a page. Then it
+  such as a definition of your file, so the node can read the goal and give it a page. If the
+  node answers `missing`, it sends the `solve` once more with the objects listed and everything
+  they reach. Then it
   answers the lemmas that answer cites the same way, and fetches every object your machine lacks.
   It writes them to `.cronch/answers/<goal>/`. `set_option cronch.ask false` keeps the goal from
   ever leaving your machine.
