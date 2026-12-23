@@ -47,9 +47,11 @@ flowchart LR
 
 - **Asking** happens in the editor only (or with `set_option cronch.pull true`): the `cronch`
   helper (`helper/`) sends the node `solve` of the goal, unsigned, which a node answers from its
-  store alone, then answers the lemmas that answer cites the same way, and fetches every object
-  your machine lacks. It writes them to `.cronch/answers/<goal>/`. `set_option cronch.ask false`
-  keeps the goal from ever leaving your machine.
+  store alone. The `solve` carries what the goal links that the node's languages don't reach,
+  such as a definition of your file, so the node can read the goal and give it a page. Then it
+  answers the lemmas that answer cites the same way, and fetches every object your machine lacks.
+  It writes them to `.cronch/answers/<goal>/`. `set_option cronch.ask false` keeps the goal from
+  ever leaving your machine.
 - **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega` and
   `decide`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
   on the goal itself, `∀` the variables it uses: they see no hypothesis the goal doesn't state, so

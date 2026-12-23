@@ -9,7 +9,9 @@ tests/Holes.lean's goal is `two_mul_step`'s. Asked, the tactic closes the goal w
 kept; asked about tests/Binders.lean's goals, it closes those the node holds (`k * 1 = k` is
 `Nat.mul_one`'s goal, which `two_mul_step` uses) and leaves the others open; another goal's answer, or an
 answer with one byte changed, fails the build; and the build of a file whose proof uses
-the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't.
+the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked about
+tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal and `double`, the
+one object it links that the node's language doesn't reach.
 
 Quick tactics: with no node and no answer, `grind` closes tests/Quick.lean's first goal; the
 answer it keeps is the construction that translating the same proof, written by hand as a
@@ -126,8 +128,18 @@ def answers():
             all(held.get(g) == c for g, c in closed) and not any(g in held for g in opened)
             and set(opened) | {g for g, _ in closed} == set(tactic_cids(binders))
         ), f"closed {closed}\n  open {opened}"
+        # A goal the node lacks, which links a definition of the file.
+        double = root / "tests/DoubleEven.lean"
+        (t / "double").mkdir()
+        refs = translate(double, ["double", "double_even"], t / "double")["refs"]
+        out, _ = tactic(double, "cronch.pull=true", "cronch.quick=false", f"cronch.node={url}",
+                        f"cronch.answers={t / 'double-answers'}")
         node.stdin.close()
+        carried = json.loads(node.stdout.read().strip().splitlines()[-1])
         node.wait()
+        yield "a goal and the definition it links, carried", (
+            OPEN.findall(out) == [refs["double_even"][2]] and carried == sorted([refs["double_even"][2], refs["double"][1]])
+        ), f"{out}\n  carried {carried}\n  double {refs['double']}, double_even {refs['double_even']}"
         out, _ = tactic(holes, f"cronch.answers={kept}")
         yield "offline", CLOSED.findall(out) == [(goal, construction)], out
         proof = (t / "Proof.lean")
