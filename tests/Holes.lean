@@ -2,7 +2,7 @@ import Cronch
 
 -- protocol vectors/lean4/Holes.lean's `double_even_split`, with `by cronch` for its `sorry`. Its
 -- hole is the goal of `two_mul_step` there, in the protocol's vectors:
--- expect: bafyreidyyef4jyrsz4z6vup7fgtoknyukcxeyvq2jiym7jz4e4my25bo6q
+-- expect: bafyreidepqrhfy4cm7jjxffgm7kwarni75z72uz3bkfu6xxpj5m3z2lj54
 def double (n : Nat) : Nat := n + n
 
 theorem double_even_split (n : Nat) : double n % 2 = 0 := by

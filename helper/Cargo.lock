@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "cronch-helper"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cronch-protocol",
  "getrandom 0.3.4",
@@ -129,8 +129,8 @@ dependencies = [
 
 [[package]]
 name = "cronch-protocol"
-version = "0.16.13"
-source = "git+https://github.com/cronch-ai/protocol?tag=v0.16.13#bf358890e504838aa1b79b7302b2e9b5861949f1"
+version = "0.16.14"
+source = "git+https://github.com/cronch-ai/protocol?tag=v0.16.14#22c226df2a208ff3bcb90387be0c96b97e770bcc"
 dependencies = [
  "sha2",
  "verus_builtin_macros",

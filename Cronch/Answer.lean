@@ -60,44 +60,30 @@ def ask (goal : String) (objects dir : System.FilePath) : CoreM Bool := do
     return false
   return out.stdout.startsWith "answered "
 
-/-- The name composition gives the constant at `position` of the inductive `h`, whose types are
-`types` (protocol `cronch-compose`, `member_suffix`): `<h>.<type>`, `<h>.<type>.<ctor>`,
-`<h>.<type>.rec`, then `<h>.0.rec_<i>`. -/
-def memberName (h : Name) (types : List Nat) (position : Nat) : Name := Id.run do
-  let n := types.length
-  if position < n then return h.num position
-  let mut i := position - n
-  for (count, t) in types.zipIdx do
-    if i < count then return (h.num t).num i
-    i := i - count
-  if i < n then (h.num i).str "rec" else (h.num 0).str s!"rec_{i - n + 1}"
+/-- The constants of the goal's translation, by the names composition gives them (protocol
+`cronch-compose`, `member_suffix`): a definition `<h>`; an opaque, an axiom, or a member of an
+inductive `<h>.<its Lean name>` (`<h>.LT`, `<h>.LT.mk`, `<h>.LT.rec`), since translation keeps
+those names; a theorem by its construction `<c>.<g>` and, where it is cited, by its goal `<g>`.
 
-/-- The constants of the goal's translation, by the names composition gives them: a definition
-`<h>`, a member of an inductive by `memberName`, a theorem by its construction `<c>.<g>` and, where
-it is cited, by its goal `<g>`.
-
-Translation keeps no names, so constants that differ only by names have one CID: `HAdd` and `HMul`
-are one inductive, and `instHAdd` and `instHMul` one definition. Such a CID is left out: it
+Translation keeps no names of definitions, so definitions that differ only by names have one CID:
+`instHAdd` and `instHMul` are one definition. Such a CID is left out: it
 names no one constant of the file. `placement` decides which of the rest are the file's. -/
 def fileNames (summary : Json) : CoreM (Std.HashMap Name Name) := do
   let env ← getEnv
   let some (refs : Std.TreeMap.Raw String Json) := (summary.getObjValD "refs").getObj?.toOption
     | throwError "cronch: the translator's summary has no refs"
   let refs := refs.toList.map fun (n, r) => (n.toName, r)
-  -- Each inductive's types, as counts of their constructors, by its object.
-  let mut types : Std.HashMap String (List Nat) := {}
-  for (n, r) in refs do
-    if let .arr #[.str "member", .str h, _] := r then
-      if let some (.inductInfo v) := env.find? n then
-        types := types.insert h <| v.all.map fun t =>
-          match env.find? t with | some (.inductInfo w) => w.ctors.length | _ => 0
   -- Every file name of each composed name.
   let mut names : Std.HashMap Name (List Name) := {}
   for (n, r) in refs do
     let keys := match r with
-      | .arr #[.str "def", .str h] => [Name.mkSimple h]
-      | .arr #[.str "member", .str h, .num i] =>
-        (types[h]?.map fun ts => memberName (Name.mkSimple h) ts i.mantissa.toNat).toList
+      | .arr #[.str "def", .str h] => match env.find? n with
+        | some (.opaqueInfo _) | some (.axiomInfo _) => [Name.mkSimple h ++ n]
+        | _ => [Name.mkSimple h]
+      | .arr #[.str "member", .str h, _] =>
+        match env.find? n with
+        | some (.inductInfo _) | some (.ctorInfo _) | some (.recInfo _) => [Name.mkSimple h ++ n]
+        | _ => []
       | .arr #[.str "value", .str c, .str g] =>
         if n == `_cronch_goal then [] else [(Name.mkSimple c).str g, Name.mkSimple g]
       | _ => []
@@ -125,9 +111,9 @@ partial def eraseBinders (e : Expr) : Expr :=
 name if the file has one of that name (a built-in), where that constant has the same type (and
 constructors' types) once renamed; otherwise under `under`, to be added and checked. A constant
 used where the file's is skipped needs no check: everything that uses it is checked against the
-file's. Same names and another type make another constant: `LT.lt`'s type names `LT`, which
-translation can't tell from `LE`, so an answer's `LT.lt` whose `LT` goes under `under` goes there
-too. A constructor or recursor goes where its inductive goes. -/
+file's. Same names and another type make another constant: an answer's `instHAdd`, which
+translation can't tell from `instHMul`, goes under `under`, and so does anything whose type names
+it. A constructor or recursor goes where its inductive goes. -/
 def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
     (under : Name) : CoreM (Name → Name) := do
   let env ← getEnv
