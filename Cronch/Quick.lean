@@ -66,6 +66,10 @@ def quickTactics (unfold : Array Name) : MetaM (List (TSyntax `tactic)) := do
   return alone ++
     [← `(tactic| grind [$grindArgs,*]), ← `(tactic| (simp [$simpArgs,*] <;> grind))]
 
+/-- `tac` on one line, however long, so that it can be copied out of the message whole. -/
+def oneLine (tac : TSyntax `tactic) : MetaM String :=
+  return (← PrettyPrinter.ppTactic tac).pretty 100000
+
 /-- A proof of `spec` by the first quick tactic that closes it, and that tactic. `spec` is the
 closed goal, so the tactics see no local variable, only what the goal states: a proof that used
 a hypothesis the goal doesn't close over would not prove the goal. Nothing a failed tactic does
