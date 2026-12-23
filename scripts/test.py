@@ -22,6 +22,9 @@ the goal no tactic proves stays open. With `cronch.name` off and no answers, `gr
 closes the goal as found, nothing is named or kept, and the other goal stays open; with the
 answer kept, the goal is named to look it up and closed by it.
 
+Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose statement cites a goal
+two of Lean's theorems prove, is closed on the next build by the answer it kept.
+
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
@@ -273,6 +276,18 @@ def unfold():
             ok and "error" not in out and out.count("cronch: open goal") == 1), f"{text}\n{out}"
 
 
+def kept():
+    """A kept `grind` answer closes its goal again on the next build."""
+    path = root / "tests/Kept.lean"
+    with tempfile.TemporaryDirectory() as t:
+        kept_dir = pathlib.Path(t) / "answers"
+        first, _ = tactic(path, f"cronch.answers={kept_dir}")
+        found = re.findall(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+), found by `grind`", first)
+        yield "grind closes it and keeps the answer", len(found) == 1, first
+        out, ok = tactic(path, "cronch.quick=false", f"cronch.answers={kept_dir}")
+        yield "the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out
+
+
 def heartbeats():
     """`cronch`'s own work isn't counted against the declaration's `maxHeartbeats`."""
     with tempfile.TemporaryDirectory() as t:
@@ -292,7 +307,8 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
-    for part, checks in [("answers", answers), ("quick", quick), ("unfold", unfold), ("heartbeats", heartbeats)]:
+    for part, checks in [("answers", answers), ("quick", quick), ("unfold", unfold), ("kept", kept),
+                         ("heartbeats", heartbeats)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
