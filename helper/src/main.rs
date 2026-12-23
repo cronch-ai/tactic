@@ -8,7 +8,9 @@
 //! depth, except those a language in the node's descriptor reaches, which the node has already
 //! (protocol `docs/2026-12-23-solve-carries-objects.md`). For a goal about a definition of the
 //! file, say `double`, that is the definition, so the node can read the goal, keep it and give it
-//! a page, though no node has read the file. If the node answers with a construction, the goals
+//! a page, though no node has read the file. If the node answers `missing`, listing objects it
+//! lacks, the `solve` is sent once more, carrying those objects and every local object they reach
+//! too (protocol `docs/2026-12-23-missing-objects.md`). If the node answers with a construction, the goals
 //! that construction cites are solved the same way, and so on, and every object they reach that
 //! `<objects dir>` lacks is fetched by its CID. Then `<answer dir>` is written, all at once:
 //!
@@ -21,7 +23,7 @@
 //! the answer with Lean's kernel before it uses it.
 
 use cronch_protocol::http::{Descriptor, WELL_KNOWN};
-use cronch_protocol::{accept, Call, Envelope, Hash, Object, Outcome, Payload, Solve};
+use cronch_protocol::{accept, Call, Envelope, Goal, Hash, Object, Outcome, Payload, Solve};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -82,8 +84,17 @@ impl Asker {
             return Err(format!("{goal} isn't a goal"));
         };
         let carried = self.carried(goal)?;
-        let solve = Solve::carrying(g, carried).map_err(|e| format!("{goal}: {e:?}"))?;
-        let construction = match self.call(Call::Solve(solve))? {
+        let mut outcome = self.solve(goal, &g, carried.clone())?;
+        if let Outcome::Failure(f) = &outcome {
+            // A malformed `missing` is discarded, as `unsolved`.
+            if let Some(Ok(lacks)) = f.lacks() {
+                match self.resend(&carried, &lacks)? {
+                    Some(more) => outcome = self.solve(goal, &g, more)?,
+                    None => return Ok(false),
+                }
+            }
+        }
+        let construction = match outcome {
             Outcome::Object(o @ Object::Construction(_)) => o,
             Outcome::Object(_) => return Err(format!("the node answered {goal} with no construction")),
             _ => return Ok(false),
@@ -101,6 +112,42 @@ impl Asker {
         self.reach(&construction)?;
         self.pairs.push((c, *goal));
         Ok(true)
+    }
+
+    /// The node's answer to a `solve` of `goal` carrying `objects`.
+    fn solve(&self, h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Outcome, String> {
+        let solve = Solve::carrying(goal.clone(), objects).map_err(|e| format!("{h}: {e:?}"))?;
+        self.call(Call::Solve(solve))
+    }
+
+    /// What to carry when the node answered `missing` with `lacks`: `carried`, each listed object,
+    /// and every local object a listed object reaches. A node that lacks an object its language
+    /// reaches doesn't have that language's objects, so none of them is left out here but the
+    /// languages themselves. `None` if a listed object isn't local, or was carried already: one
+    /// more `solve` wouldn't get it the object.
+    fn resend(&mut self, carried: &[Object], lacks: &BTreeSet<Hash>) -> Result<Option<Vec<Object>>, String> {
+        let sent: BTreeSet<Hash> = carried.iter().map(Object::content_hash).collect();
+        if lacks.iter().any(|h| sent.contains(h)) {
+            return Ok(None);
+        }
+        let languages = self.languages().clone();
+        let mut more = carried.to_vec();
+        let mut todo: Vec<Hash> = lacks.iter().copied().collect();
+        let mut seen = sent;
+        while let Some(h) = todo.pop() {
+            if languages.contains(&h) || !seen.insert(h) {
+                continue;
+            }
+            match self.local(&h)? {
+                Some(o) => {
+                    todo.extend(o.links());
+                    more.push(o);
+                }
+                None if lacks.contains(&h) => return Ok(None),
+                None => {}
+            }
+        }
+        Ok(Some(more))
     }
 
     /// The objects in `local` that `goal` reaches, except `goal` and the objects a language of the

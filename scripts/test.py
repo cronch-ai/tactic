@@ -11,7 +11,9 @@ kept; asked about tests/Binders.lean's goals, it closes those the node holds (`k
 answer with one byte changed, fails the build; and the build of a file whose proof uses
 the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked about
 tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal and `double`, the
-one object it links that the node's language doesn't reach.
+one object it links that the node's language doesn't reach. A node that holds only its language
+answers that `solve` `missing`; the tactic sends it once more, with everything the goal reaches
+but the language.
 
 Quick tactics: with no node and no answer, `grind` closes tests/Quick.lean's first goal; the
 answer it keeps is the construction that translating the same proof, written by hand as a
@@ -100,6 +102,30 @@ def fill_holes(path):
         return holes
 
 
+def stop(node):
+    """Closes a tests/node.mjs node's stdin and returns what it printed last."""
+    node.stdin.close()
+    last = json.loads(node.stdout.read().strip().splitlines()[-1])
+    node.wait()
+    return last
+
+
+def languages(out):
+    """The CIDs of the language objects in `out`: their CBOR map's first entry is type: language."""
+    return {p.name for p in out.iterdir() if p.read_bytes()[1:15] == b"dtypehlanguage"}
+
+
+def reach(links, start, skip):
+    """`start` and every object it reaches through `links` (CID -> its links), not entering `skip`."""
+    todo, seen = [start], set()
+    while todo:
+        h = todo.pop()
+        if h not in skip and h not in seen:
+            seen.add(h)
+            todo.extend(links.get(h, []))
+    return seen
+
+
 def answers():
     """The answers part; each check is a (name, passed, detail)."""
     holes = root / "tests/Holes.lean"
@@ -131,15 +157,25 @@ def answers():
         # A goal the node lacks, which links a definition of the file.
         double = root / "tests/DoubleEven.lean"
         (t / "double").mkdir()
-        refs = translate(double, ["double", "double_even"], t / "double")["refs"]
+        double_summary = translate(double, ["double", "double_even"], t / "double")
+        refs = double_summary["refs"]
         out, _ = tactic(double, "cronch.pull=true", "cronch.quick=false", f"cronch.node={url}",
                         f"cronch.answers={t / 'double-answers'}")
-        node.stdin.close()
-        carried = json.loads(node.stdout.read().strip().splitlines()[-1])
-        node.wait()
+        carried = stop(node)["carried"]
         yield "a goal and the definition it links, carried", (
             OPEN.findall(out) == [refs["double_even"][2]] and carried == sorted([refs["double_even"][2], refs["double"][1]])
         ), f"{out}\n  carried {carried}\n  double {refs['double']}, double_even {refs['double_even']}"
+        # The same goal, asked of a node that holds its language and nothing else.
+        bare = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "summary.json"),
+                                 "--languages-only"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        bare_url = bare.stdout.readline().strip()
+        out, _ = tactic(double, "cronch.pull=true", "cronch.quick=false", f"cronch.node={bare_url}",
+                        f"cronch.answers={t / 'bare-answers'}")
+        got = stop(bare)
+        goal_reach = reach(double_summary["objects"], refs["double_even"][2], skip=languages(t / "double/out"))
+        yield "missing, sent once more", (
+            OPEN.findall(out) == [refs["double_even"][2]] and got["solves"] == 2 and got["carried"] == sorted(goal_reach)
+        ), f"{out}\n  {got['solves']} solves, carried {len(got['carried'])}, goal reaches {len(goal_reach)} but its language"
         out, _ = tactic(holes, f"cronch.answers={kept}")
         yield "offline", CLOSED.findall(out) == [(goal, construction)], out
         proof = (t / "Proof.lean")
