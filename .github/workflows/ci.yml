@@ -1,0 +1,36 @@
+name: ci
+
+# Skipped when every changed file is prose that nothing in CI reads.
+on:
+  push:
+    branches: [main]
+    paths-ignore: [docs/**, "**/README.md", AGENTS.md, CONTRIBUTING.md, "LICENSE*"]
+  pull_request:
+    paths-ignore: [docs/**, "**/README.md", AGENTS.md, CONTRIBUTING.md, "LICENSE*"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# GitHub's standard runners: free for a public repository.
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          # The release tags, for scripts/check_release.py.
+          fetch-depth: 0
+      - name: The release is what lakefile.toml names
+        run: python3 scripts/check_release.py
+      - name: Elan
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: lake build --wfail
+      - name: by cronch names the goal a fill makes
+        run: python3 scripts/test.py

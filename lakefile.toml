@@ -1,0 +1,6 @@
+name = "cronch"
+version = "0.1.0"
+defaultTargets = ["Cronch"]
+
+[[lean_lib]]
+name = "Cronch"
