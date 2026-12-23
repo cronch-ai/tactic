@@ -107,6 +107,83 @@ partial def eraseBinders (e : Expr) : Expr :=
     | .mdata _ b => some (eraseBinders b)
     | _ => none
 
+/-- Whether the file's `a` and `b` are one constant under two names: definitions with the same
+type and value, such as the `_autoParam`s of two fields whose default tactic is the same, which
+translation makes one constant. Either stands for the other. -/
+def twins (env : Environment) (a b : Name) : Bool :=
+  a == b || match env.find? a, env.find? b with
+    | some (.defnInfo v), some (.defnInfo w) =>
+      v.levelParams.length == w.levelParams.length &&
+        eraseBinders v.type == eraseBinders w.type && eraseBinders v.value == eraseBinders w.value
+    | _, _ => false
+
+/-- `a == b`, where a constant matches its twin (`twins`) and a universe level an equal one
+(`Type u` is `Sort (max 1 (u+1))`: export writes levels its own way). -/
+partial def sameUpToTwins (env : Environment) : Expr → Expr → Bool
+  | .const x us, .const y vs =>
+    us.length == vs.length && (us.zip vs).all (fun (u, v) => u.isEquiv v) && twins env x y
+  | .sort u, .sort v => u.isEquiv v
+  | .app f a, .app g b => sameUpToTwins env f g && sameUpToTwins env a b
+  | .lam _ t a _, .lam _ u b _ | .forallE _ t a _, .forallE _ u b _ =>
+    sameUpToTwins env t u && sameUpToTwins env a b
+  | .letE _ t v a _, .letE _ u w b _ =>
+    sameUpToTwins env t u && sameUpToTwins env v w && sameUpToTwins env a b
+  | .proj s i a, .proj r j b => s == r && i == j && sameUpToTwins env a b
+  | .mdata _ a, b | a, .mdata _ b => sameUpToTwins env a b
+  | a, b => a == b
+
+/-- The file's names of the answer's constants that `names` can't give, learned from how the
+constants it can give use them: translation merges same-shaped constants (`HAdd.hAdd` and
+`HMul.hMul` are one), so their names come from the file's type of a constant they appear in.
+`Nat.add_assoc`'s type, read beside the answer's, says which merged constant is `HAdd.hAdd`,
+whose type then says which is `HAdd`, and so on. The first name learned for a constant is kept.
+A wrong one makes the kernel reject the answer, never accept a wrong one. -/
+partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name) :
+    CoreM (Std.HashMap Name Name) := do
+  let env ← getEnv
+  let known (m : Std.HashMap Name Name) (n : Name) : Option Name :=
+    match names[n]? with
+    | some f => some f
+    | none => match m[n]? with
+      | some f => some f
+      | none => if env.contains n then some n else none
+  -- The names `a`, the answer's, says for `b`, the file's, or none if their shapes differ.
+  let rec go (m : Std.HashMap Name Name) : Expr → Expr → Option (Std.HashMap Name Name)
+    | .const x _, .const y _ => match known m x with
+      | some f => if twins env f y then some m else none
+      | none => if env.contains y && exported.constMap.contains x then some (m.insert x y)
+        else none
+    | .app f a, .app g b => go m f g >>= (go · a b)
+    | .lam _ t a _, .lam _ u b _ | .forallE _ t a _, .forallE _ u b _ => go m t u >>= (go · a b)
+    | .letE _ t v a _, .letE _ u w b _ => go m t u >>= (go · v w) >>= (go · a b)
+    | .proj s i a, .proj r j b =>
+      if i != j then none else
+      let m := match known m s with | some _ => m | none => m.insert s r
+      if (known m s) != some r then none else go m a b
+    | .mdata _ a, b | a, .mdata _ b => go m a b
+    | a, b => if a == b || (a.isSort && b.isSort) then some m else none
+  -- Each constant whose file name is known, its type read beside the file's.
+  let mut m : Std.HashMap Name Name := {}
+  let mut todo := exported.constOrder.toList.filterMap fun n => (known {} n).map (n, ·)
+  let mut seen : NameSet := {}
+  while !todo.isEmpty do
+    let (x, y) := todo.head!
+    todo := todo.tail!
+    if seen.contains x then continue
+    seen := seen.insert x
+    let (some a, some b) := (exported.constMap[x]?, env.find? y) | continue
+    let some m' := go m a.type b.type | continue
+    -- An inductive's constructors, by their order.
+    let ctors := match a, b with
+      | .inductInfo v, .inductInfo w =>
+        if v.ctors.length == w.ctors.length then v.ctors.zip w.ctors else []
+      | _, _ => []
+    let fresh := (m'.toList.filter fun (k, _) => !m.contains k) ++
+      (ctors.filter fun (k, _) => (known m' k).isNone)
+    m := fresh.foldl (fun m (k, v) => m.insert k v) m'
+    todo := fresh ++ todo
+  return m
+
 /-- Where each constant of `exported` goes: at the file's constant `names` gives it, or its own
 name if the file has one of that name (a built-in), where that constant has the same type (and
 constructors' types) once renamed; otherwise under `under`, to be added and checked. A constant
@@ -135,8 +212,8 @@ def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
     let tried := members.foldl (·.insert ·) kept
     let same (m : Name) : Bool := match exported.constMap[m]?, (file m).bind env.find? with
       | some a, some b => a.levelParams.length == b.levelParams.length &&
-          eraseBinders ((renameExpr (place tried) a.type).instantiateLevelParams a.levelParams
-            (b.levelParams.map mkLevelParam)) == eraseBinders b.type
+          sameUpToTwins env ((renameExpr (place tried) a.type).instantiateLevelParams a.levelParams
+            (b.levelParams.map mkLevelParam)) b.type
       | _, _ => false
     let ctors (m : Name) : List Name := match exported.constMap[m]? with
       | some (.inductInfo v) => v.ctors | _ => []
@@ -176,40 +253,66 @@ def addExported (exported : LeanExport.ExportedEnv) (f : Name → Name) : CoreM 
 it to the environment: each `(construction, goal)` of `dir/pairs` composed by `cronch-compose`
 into Lean declarations, renamed to the file's own constants where the translation names them,
 the others placed under `cronch` (and the declaration being elaborated), and added for the kernel
-to check. A cited goal is the theorem of its own pair, which comes
-before. The constant that proves the goal, and the construction's CID. -/
+to check. A cited goal is the theorem of its own pair, which comes before, or the file's own
+theorem when the file has the one the pair was made from. The constant that proves the goal, and
+the construction's CID. -/
 def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × String) := do
   let compose := cronch.compose.get (← getOptions)
+  let language := (summary.getObjValD "language").getStr?.toOption.getD ""
+  -- A proof found here names the file's constants its translation has, which the goal's may not.
+  let refs := dir / "refs"
+  let summary ← if ← refs.pathExists then
+      pure <| Json.mkObj [("refs", ← IO.ofExcept (Json.parse (← IO.FS.readFile refs)))]
+    else pure summary
+  let mut names ← fileNames summary
+  let pairs := (← IO.FS.readFile (dir / "pairs")).splitOn "\n" |>.filter (· ≠ "")
+  if pairs.isEmpty then throwError "cronch: {dir}/pairs is empty"
+  -- A cited goal the file already proves, by a theorem the translation made the pair from, is not
+  -- composed: the last pair cites it by its goal, which `placement` puts at that theorem once
+  -- their types match. Several of the file's theorems can make one pair (`instInhabitedRat._proof_1`
+  -- and a private `_proof_1_2` with the same statement and proof); any of them will do. Only the
+  -- last pair, the answer itself, is always composed.
+  let env ← getEnv
+  let mut proves : Std.HashMap (String × String) Name := {}
+  if let .ok (refs : Std.TreeMap.Raw String Json) := (summary.getObjValD "refs").getObj? then
+    for (n, r) in refs.toList do
+      if let .arr #[.str "value", .str c, .str g] := r then
+        if env.contains n.toName && !proves.contains (c, g) then
+          proves := proves.insert (c, g) n.toName
+  let mut composed : Array (String × String) := #[]
+  for pair in pairs.dropLast do
+    let [c, g] := pair.splitOn " " | throwError "cronch: {dir}/pairs: {pair}"
+    match proves[(c, g)]? with
+    | some n => names := names.insert (Name.mkSimple g) n
+    | none => composed := composed.push (c, g)
+  let [c, g] := pairs.getLast!.splitOn " " | throwError "cronch: {dir}/pairs: {pairs.getLast!}"
+  composed := composed.push (c, g)
+  let skipped := names
   IO.FS.withTempDir fun tmp => do
+    let mut names := skipped
     let all := tmp / "objects"
     IO.FS.createDirAll all
     for d in [objects, dir] do
       for e in ← d.readDir do
         if e.fileName != "pairs" && e.fileName != "refs" then
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
-    let language := (summary.getObjValD "language").getStr?.toOption.getD ""
+    IO.FS.writeFile (tmp / "pairs") <|
+      String.join (composed.toList.map fun (c, g) => s!"{c} {g}\n")
     let out ← IO.Process.output {
       cmd := compose
       args := #[Lean.versionString, Lean.githash, language, all.toString,
-        (dir / "pairs").toString, (tmp / "formed").toString] }
+        (tmp / "pairs").toString, (tmp / "formed").toString] }
     if out.exitCode != 0 then
       throwError "cronch: {compose} failed: {out.stderr}"
-    let pairs := (← IO.FS.readFile (dir / "pairs")).splitOn "\n" |>.filter (· ≠ "")
     let lines := out.stdout.splitOn "\n" |>.filter (· ≠ "")
-    if pairs.isEmpty || lines.length != pairs.length then
-      throwError "cronch: {compose} answered {lines.length} of {pairs.length} pairs in {dir}"
-    -- A proof found here names the file's constants its translation has, which the goal's may not.
-    let refs := dir / "refs"
-    let summary ← if ← refs.pathExists then
-        pure <| Json.mkObj [("refs", ← IO.ofExcept (Json.parse (← IO.FS.readFile refs)))]
-      else pure summary
-    let mut names ← fileNames summary
+    if lines.length != composed.size then
+      throwError "cronch: {compose} answered {lines.length} of {composed.size} pairs in {dir}"
     -- Inside a declaration, Lean adds only constants under its name.
     let under := (← getEnv).asyncPrefix?.getD .anonymous ++ `cronch
     let mut last := (Name.anonymous, "")
-    for (line, pair) in lines.zip pairs do
+    for (line, (c, g)) in lines.zip composed.toList do
+      let pair := s!"{c} {g}"
       let answer ← IO.ofExcept (Json.parse line)
-      let [c, g] := pair.splitOn " " | throwError "cronch: {dir}/pairs: {pair}"
       let formed ← match answer.getObjValAs? String "formed" with
         | .ok formed => pure formed
         | .error _ => throwError "cronch: {dir}: composing {pair} refused: \
@@ -217,6 +320,8 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
       let exported ← IO.FS.withFile (tmp / "formed" / formed) .read fun h =>
         LeanExport.parseStream (.ofHandle h)
       let thm := (Name.mkSimple c).str g
+      -- Names learned from one pair hold for the next: the answer's names are its objects'.
+      names := (← learnNames exported names).fold (·.insert) names
       let place ← placement exported names under
       -- Checked now, so that nothing is said to be checked before the kernel has.
       withOptions (Elab.async.set · false) (addExported exported place)
