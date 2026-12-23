@@ -11,6 +11,11 @@ kept; asked about tests/Binders.lean's goals, it closes those the node holds (`k
 answer with one byte changed, fails the build; and the build of a file whose proof uses
 the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't.
 
+Quick tactics: with no node and no answer, `grind` closes tests/Quick.lean's first goal; the
+answer it keeps is the construction that translating the same proof, written by hand as a
+theorem of the goal, makes; a build with quick tactics off closes the goal with that answer; and
+the goal no tactic proves stays open.
+
 python3 scripts/test.py  (after `lake build` and `cargo build --release` in helper/; it takes
 `leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
 """
@@ -49,8 +54,9 @@ def tactic(path, *options):
 
 
 def tactic_cids(path):
-    """The CIDs `by cronch` prints for the file, in order."""
-    return OPEN.findall(tactic(path)[0])
+    """The CIDs `by cronch` prints for the file, in order, with no answers and no quick tactics."""
+    with tempfile.TemporaryDirectory() as t:
+        return OPEN.findall(tactic(path, "cronch.quick=false", f"cronch.answers={t}")[0])
 
 
 def is_goal(obj: bytes) -> bool:
@@ -112,7 +118,8 @@ def answers():
         out, _ = tactic(holes, "cronch.pull=true", f"cronch.node={url}", f"cronch.answers={kept}")
         yield "asked", CLOSED.findall(out) == [(goal, construction)], out
         binders = root / "tests/Binders.lean"
-        out, _ = tactic(binders, "cronch.pull=true", f"cronch.node={url}", f"cronch.answers={t / 'binders'}")
+        out, _ = tactic(binders, "cronch.pull=true", "cronch.quick=false", f"cronch.node={url}",
+                        f"cronch.answers={t / 'binders'}")
         held = {r[2]: r[1] for r in summary["refs"].values() if r[0] == "value"}
         closed, opened = CLOSED.findall(out), OPEN.findall(out)
         yield "goals the node holds, and doesn't", (
@@ -147,6 +154,42 @@ def answers():
         yield "changed", not ok and not CLOSED.findall(out), out
 
 
+QUICK_BY_HAND = """theorem by_hand : ∀ (xs : List Nat), (xs ++ []).length = xs.length := by
+  intros; grind
+"""
+
+
+def quick():
+    """The quick tactics part; each check is a (name, passed, detail)."""
+    path = root / "tests/Quick.lean"
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        kept = t / "answers"
+        out, _ = tactic(path, f"cronch.answers={kept}")
+        found = re.findall(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+), found by `grind`", out)
+        opened = OPEN.findall(out)
+        (t / "hand").mkdir()
+        (t / "hand/ByHand.lean").write_text(QUICK_BY_HAND)
+        summary = translate(t / "hand/ByHand.lean", ["by_hand"], t / "hand")
+        _, construction, goal = summary["refs"]["by_hand"]
+        yield "grind closes it, kept as the construction a fill makes", (
+            found == [(goal, construction)] and (kept / goal / "pairs").read_text().splitlines()[-1]
+            == f"{construction} {goal}"), f"{out}\n  by hand: {construction} {goal}"
+        yield "no tactic proves it, open", len(opened) == 1, out
+        out, _ = tactic(path, "cronch.quick=false", f"cronch.answers={kept}")
+        yield "kept answer, quick tactics off", CLOSED.findall(out) == [(goal, construction)] and \
+            "found by" not in out, out
+        proof = t / "Proof.lean"
+        proof.write_text(path.read_text() + "\n#print axioms append_nil_length\n")
+        by_grind = t / "ByGrind.lean"
+        by_grind.write_text(path.read_text().replace("by cronch", "by grind", 1) +
+                            "\n#print axioms append_nil_length\n")
+        axioms = re.compile(r"depends on axioms: (.*)")
+        got = axioms.findall(tactic(proof, "cronch.quick=false", f"cronch.answers={kept}")[0])
+        want = axioms.findall(tactic(by_grind, f"cronch.answers={t / 'none'}")[0])
+        yield "axioms", got == want and got != [], f"cronch: {got}, grind by hand: {want}"
+
+
 def main():
     failed = False
     for path in sorted((root / "tests").glob("*.lean")):
@@ -158,11 +201,12 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
-    for name, ok, detail in answers():
-        failed |= not ok
-        print(f"{'ok  ' if ok else 'FAIL'} answers: {name}")
-        if not ok:
-            print(f"  {detail}")
+    for part, checks in [("answers", answers), ("quick", quick)]:
+        for name, ok, detail in checks():
+            failed |= not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
+            if not ok:
+                print(f"  {detail}")
     sys.exit(1 if failed else 0)
 
 

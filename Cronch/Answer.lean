@@ -78,9 +78,7 @@ it is cited, by its goal `<g>`.
 
 Translation keeps no names, so constants that differ only by names have one CID: `HAdd` and `HMul`
 are one inductive, and `instHAdd` and `instHMul` one definition. Such a CID is left out: it
-names no one constant of the file. So is a constant whose own declaration uses one left out,
-since its declaration would then not be the one composition gives. What is left out is added
-under its CID instead, and the kernel decides whether the answer's statement is the goal. -/
+names no one constant of the file. `placement` decides which of the rest are the file's. -/
 def fileNames (summary : Json) : CoreM (Std.HashMap Name Name) := do
   let env ← getEnv
   let some (refs : Std.TreeMap.Raw String Json) := (summary.getObjValD "refs").getObj?.toOption
@@ -105,28 +103,59 @@ def fileNames (summary : Json) : CoreM (Std.HashMap Name Name) := do
       | _ => []
     for k in keys do
       names := names.alter k fun ns => some (n :: ns.getD [])
-  let mut kept : Std.HashMap Name Name := names.fold (init := {}) fun m k ns =>
-    match ns.eraseDups with | [n] => m.insert k n | _ => m
-  -- Leave out, until none is left, a constant whose declaration uses one not kept.
-  let builtin : NameSet := builtins.foldl (·.insert ·) {}
-  repeat
-    let files : NameSet := kept.fold (init := builtin) fun s _ n => s.insert n
-    let uses (n : Name) : NameSet := match env.find? n with
-      | some (.inductInfo v) => v.ctors.foldl (init := v.type.getUsedConstantsAsSet) fun s k =>
-          ((env.find? k).map fun (c : ConstantInfo) => c.type.getUsedConstantsAsSet).getD {} |>.foldl (·.insert ·) s
-      | some (.thmInfo v) => v.type.getUsedConstantsAsSet
-      | some c => c.getUsedConstantsAsSet
-      | none => {}
-    let next := kept.filter fun _ n => (uses n).toList.all files.contains
-    if next.size == kept.size then break
-    kept := next
-  return kept
+  return names.fold (init := {}) fun m k ns =>
+    match ns.eraseDups with | [n] => if env.contains n then m.insert k n else m | _ => m
 
 partial def renameExpr (f : Name → Name) (e : Expr) : Expr :=
   e.replace fun
     | .const n us => some (.const (f n) us)
     | .proj s i x => some (.proj (f s) i (renameExpr f x))
     | _ => none
+
+/-- `e` with every binder named `x` and explicit, and no annotations (`@&`): translation keeps
+none of them. -/
+partial def eraseBinders (e : Expr) : Expr :=
+  e.replace fun
+    | .forallE _ t b _ => some (.forallE `x (eraseBinders t) (eraseBinders b) .default)
+    | .lam _ t b _ => some (.lam `x (eraseBinders t) (eraseBinders b) .default)
+    | .mdata _ b => some (eraseBinders b)
+    | _ => none
+
+/-- Where each constant of `exported` goes: at the file's constant `names` gives it, or its own
+name if the file has one of that name (a built-in), where that constant has the same type (and
+constructors' types) once renamed; otherwise under `under`, to be added and checked. A constant
+used where the file's is skipped needs no check: everything that uses it is checked against the
+file's. Same names and another type make another constant: `LT.lt`'s type names `LT`, which
+translation can't tell from `LE`, so an answer's `LT.lt` whose `LT` goes under `under` goes there
+too. A constructor or recursor goes where its inductive goes. -/
+def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
+    (under : Name) : CoreM (Name → Name) := do
+  let env ← getEnv
+  let owner (n : Name) : Name := match exported.constMap[n]? with
+    | some (.ctorInfo v) => v.induct
+    | some (.recInfo v) => v.all.headD n
+    | _ => n
+  let file (n : Name) : Option Name :=
+    match names[n]? with
+    | some m => some m
+    | none => if env.contains n then some n else none
+  let place (kept : NameSet) (n : Name) : Name :=
+    if kept.contains (owner n) then (file n).getD (under ++ n) else under ++ n
+  let mut kept : NameSet := {}
+  for n in exported.constOrder do
+    let some c := exported.constMap[n]? | continue
+    if c matches .ctorInfo _ | .recInfo _ then continue
+    let members := match c with | .inductInfo v => v.all | _ => [n]
+    let tried := members.foldl (·.insert ·) kept
+    let same (m : Name) : Bool := match exported.constMap[m]?, (file m).bind env.find? with
+      | some a, some b => a.levelParams.length == b.levelParams.length &&
+          eraseBinders ((renameExpr (place tried) a.type).instantiateLevelParams a.levelParams
+            (b.levelParams.map mkLevelParam)) == eraseBinders b.type
+      | _, _ => false
+    let ctors (m : Name) : List Name := match exported.constMap[m]? with
+      | some (.inductInfo v) => v.ctors | _ => []
+    if members.all fun m => same m && (ctors m).all same then kept := tried
+  return place kept
 
 /-- Adds the declarations of `exported` to the environment, each named by `f`, in their order,
 skipping those the environment has. The kernel checks each; an axiom the environment lacks is
@@ -170,7 +199,7 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     IO.FS.createDirAll all
     for d in [objects, dir] do
       for e in ← d.readDir do
-        if e.fileName != "pairs" then
+        if e.fileName != "pairs" && e.fileName != "refs" then
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
     let language := (summary.getObjValD "language").getStr?.toOption.getD ""
     let out ← IO.Process.output {
@@ -183,6 +212,11 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     let lines := out.stdout.splitOn "\n" |>.filter (· ≠ "")
     if pairs.isEmpty || lines.length != pairs.length then
       throwError "cronch: {compose} answered {lines.length} of {pairs.length} pairs in {dir}"
+    -- A proof found here names the file's constants its translation has, which the goal's may not.
+    let refs := dir / "refs"
+    let summary ← if ← refs.pathExists then
+        pure <| Json.mkObj [("refs", ← IO.ofExcept (Json.parse (← IO.FS.readFile refs)))]
+      else pure summary
     let mut names ← fileNames summary
     -- Inside a declaration, Lean adds only constants under its name.
     let under := (← getEnv).asyncPrefix?.getD .anonymous ++ `cronch
@@ -197,8 +231,7 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
       let exported ← IO.FS.withFile (tmp / "formed" / formed) .read fun h =>
         LeanExport.parseStream (.ofHandle h)
       let thm := (Name.mkSimple c).str g
-      let env ← getEnv
-      let place (n : Name) := names.getD n (if env.contains n then n else under ++ n)
+      let place ← placement exported names under
       -- Checked now, so that nothing is said to be checked before the kernel has.
       withOptions (Elab.async.set · false) (addExported exported place)
       names := names.insert (Name.mkSimple g) (place thm)
