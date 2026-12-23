@@ -16,6 +16,13 @@ register_option cronch.quick : Bool := {
   descr := "Whether `cronch` tries quick tactics on a goal it has no answer for"
 }
 
+register_option cronch.name : Bool := {
+  defValue := true
+  descr := "Whether `cronch` names every goal: an open goal's CID and page, and a quick tactic's \
+    proof kept as the goal's answer. Off, it names a goal only to look it up (in the editor, with \
+    `cronch.pull`, or in `cronch.answers`) and uses a quick tactic's proof as found"
+}
+
 register_option cronch.heartbeats : Nat := {
   defValue := 20000
   descr := "The heartbeats (in thousands, as `maxHeartbeats`) each quick tactic may use"

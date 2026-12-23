@@ -18,7 +18,9 @@ but the language.
 Quick tactics: with no node and no answer, `grind` closes tests/Quick.lean's first goal; the
 answer it keeps is the construction that translating the same proof, written by hand as a
 theorem of the goal, makes; a build with quick tactics off closes the goal with that answer; and
-the goal no tactic proves stays open.
+the goal no tactic proves stays open. With `cronch.name` off and no answers, `grind`'s proof
+closes the goal as found, nothing is named or kept, and the other goal stays open; with the
+answer kept, the goal is named to look it up and closed by it.
 
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
@@ -239,6 +241,15 @@ def quick():
         got = axioms.findall(tactic(proof, "cronch.quick=false", f"cronch.answers={kept}")[0])
         want = axioms.findall(tactic(by_grind, f"cronch.answers={t / 'none'}")[0])
         yield "axioms", got == want and got != [], f"cronch: {got}, grind by hand: {want}"
+        unnamed = t / "unnamed"
+        out, _ = tactic(path, "cronch.name=false", f"cronch.answers={unnamed}")
+        yield "naming off: grind closes it as found, the other open, neither named", (
+            out.count("cronch: goal closed by `grind`") == 1 and
+            out.count("cronch: open goal, not named") == 1 and "bafy" not in out and
+            not unnamed.exists()), out
+        out, _ = tactic(path, "cronch.name=false", f"cronch.answers={kept}")
+        yield "naming off, answers kept: named to look it up", \
+            CLOSED.findall(out) == [(goal, construction)] and len(OPEN.findall(out)) == 1, out
 
 
 def heartbeats():

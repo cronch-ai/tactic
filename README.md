@@ -59,6 +59,11 @@ flowchart LR
   on the goal itself, `∀` the variables it uses: they see no hypothesis the goal doesn't state, so
   their proof is an answer to the goal. It is kept in `.cronch/answers/<goal>/` like a node's
   answer, and checked the same way. `set_option cronch.quick false` turns them off.
+- **Naming** a goal exports and translates everything it uses, which takes seconds on Mathlib.
+  `set_option cronch.name false` names a goal only to look it up (in the editor, with
+  `cronch.pull`, or when `.cronch/answers/` exists): otherwise an open goal is reported without
+  its CID, and a quick tactic's proof closes the goal as found, not kept. For agents, whose
+  builds run often and offline.
 - **Building** never asks: it reads `.cronch/answers/`, which you commit, like
   `lake-manifest.json`. So a build is offline and the same every time, and doesn't need the helper.
 - **Checking** happens on every build: the protocol's `cronch-compose` turns each answer into Lean
