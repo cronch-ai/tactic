@@ -1,9 +1,10 @@
 /-
-`by cronch`: in place of `sorry`, makes the Cronch goal at this point, prints its CID and its
-page, and leaves the goal open as `sorry` does. Build step 1 of platform
-`docs/2026-12-23-by-cronch.md`: nothing leaves the machine.
+`by cronch`: in place of `sorry`, makes the Cronch goal at this point and closes it with its answer
+if there is one, checked by Lean's kernel; otherwise prints its CID and page, and leaves the goal
+open as `sorry` does. Build steps 1 and 2 of platform `docs/2026-12-23-by-cronch.md`.
 -/
 import Cronch.Goal
+import Cronch.Answer
 
 open Lean Elab Tactic Meta
 
@@ -12,19 +13,34 @@ namespace Cronch
 /-- The page of a goal. -/
 def goalPage (cid : String) : String := s!"https://cronch.org/goals/{cid}"
 
-/-- `cronch` closes the goal as `sorry` does, after making its Cronch goal and naming it in a
-warning with a link to its page. -/
+/-- `cronch` closes the goal with the answer in `.cronch/answers/<goal>`, asking the node for one
+first if there is none and this is the editor (or `cronch.pull` is set). The kernel checks the
+answer in this file's environment; an answer it rejects is an error. With no answer, `cronch`
+closes the goal as `sorry` does, with a warning that names it and links its page. -/
 syntax (name := cronch) "cronch" : tactic
 
 @[tactic cronch] def evalCronch : Tactic := fun _ => do
   let goal ← getMainGoal
   unless ← isProp (← goal.getType) do
     throwError "cronch: the goal is not a proposition"
-  let spec ← closedSpec goal
+  let (xs, spec) ← closedSpec goal
   let us := specLevelParams spec (← Term.getLevelNames).reverse
-  let cid ← goalCid spec us
-  logWarning m!"cronch: open goal {cid}\n{goalPage cid}"
-  goal.admit
+  withGoal spec us fun cid summary objects => do
+    let dir := System.FilePath.mk (cronch.answers.get (← getOptions)) / cid
+    let answered ←
+      if ← dir.pathExists then pure true
+      else if ← mayAsk then ask cid objects dir
+      else pure false
+    unless answered do
+      logWarning m!"cronch: open goal {cid}\n{goalPage cid}"
+      goal.admit
+      return
+    let (proof, c) ← addAnswer dir objects summary
+    let value := mkAppN (.const proof (us.map mkLevelParam)) xs
+    unless ← isDefEq (← inferType value) (← goal.getType) do
+      throwError "cronch: {dir} proves{indentExpr (← inferType value)}\nnot the goal"
+    goal.assign value
+    logInfo m!"cronch: goal {cid} closed by {c}, checked by Lean's kernel\n{goalPage cid}"
   replaceMainGoal []
 
 end Cronch

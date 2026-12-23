@@ -1,21 +1,32 @@
-"""Checks that `by cronch` names the goal a fill would make: for each tests/*.lean, the CIDs the
-tactic prints are the holes that translating the same file, with `sorry` for each `cronch`, makes.
-And a line `-- expect: <cid>` names a CID the tactic must print.
+"""Checks `by cronch`, in two parts.
 
-python3 scripts/test.py  (after `lake build`; it takes `leanexport` from the toolchain and the
-translator from scripts/translator.sh)
+Goals: for each tests/*.lean, the CIDs the tactic prints are the holes that translating the same
+file, with `sorry` for each `cronch`, makes. A line `-- expect: <cid>` names a CID it must print.
+
+Answers: the protocol's reference node (tests/node.mjs) holds tests/store/TwoMulStep.lean, and
+tests/Holes.lean's goal is `two_mul_step`'s. Asked, the tactic closes the goal with
+`two_mul_step`'s construction; then, with the node gone, it closes it again from the answer it
+kept; asked about tests/Binders.lean's goals, it closes those the node holds (`k * 1 = k` is
+`Nat.mul_one`'s goal, which `two_mul_step` uses) and leaves the others open; another goal's answer, or an
+answer with one byte changed, fails the build; and the build of a file whose proof uses
+the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't.
+
+python3 scripts/test.py  (after `lake build` and `cargo build --release` in helper/; it takes
+`leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
 """
 
-import json, os, pathlib, re, subprocess, sys, tempfile
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root / "scripts"))
 from builtins_list import BUILTINS  # noqa: E402
 
 prefix = subprocess.run(["lean", "--print-prefix"], capture_output=True, text=True, check=True, cwd=root)
-translator = subprocess.run([root / "scripts/translator.sh"], capture_output=True, text=True, check=True)
+protocol = pathlib.Path(subprocess.run([root / "scripts/protocol.sh"], capture_output=True, text=True,
+                                        check=True).stdout.strip())
 os.environ["PATH"] = os.pathsep.join(
-    [translator.stdout.strip(), str(pathlib.Path(prefix.stdout.strip()) / "bin"), os.environ["PATH"]])
+    [str(protocol), str(root / "helper/target/release"), str(pathlib.Path(prefix.stdout.strip()) / "bin"),
+     os.environ["PATH"]])
 
 OPEN = re.compile(r"cronch: open goal (bafy[a-z2-7]+)")
 
@@ -27,10 +38,19 @@ def run(cmd, **kw):
     return out.stdout
 
 
+CLOSED = re.compile(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+)")
+
+
+def tactic(path, *options):
+    """What `by cronch` prints for the file, with `-D` options, and whether it elaborated."""
+    out = subprocess.run(["lake", "env", "lean", *(f"-Dweak.{o}" for o in options), str(path)],
+                         capture_output=True, text=True, cwd=root)
+    return out.stdout, out.returncode == 0
+
+
 def tactic_cids(path):
     """The CIDs `by cronch` prints for the file, in order."""
-    out = subprocess.run(["lake", "env", "lean", str(path)], capture_output=True, text=True, cwd=root)
-    return OPEN.findall(out.stdout)
+    return OPEN.findall(tactic(path)[0])
 
 
 def is_goal(obj: bytes) -> bool:
@@ -39,21 +59,27 @@ def is_goal(obj: bytes) -> bool:
     return obj[1:6] == b"dspec"
 
 
+def translate(path, names, t):
+    """The translator's summary of the file's theorems `names`, with `sorry` for `cronch`, and the
+    objects, in `t/out`."""
+    text = path.read_text().replace("import Cronch\n", "")
+    text = re.sub(r"\bcronch\b", "sorry", text)
+    (t / "Test.lean").write_text(text)
+    run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
+    lib = pathlib.Path(run(["lean", "--print-libdir"]).strip())
+    export = run(["leanexport", "Test", "--", *BUILTINS, *names], cwd=t,
+                 env={"LEAN_PATH": f".:{lib}", "PATH": os.environ["PATH"]})
+    (t / "test.ndjson").write_text(export)
+    return json.loads(run(["cronch-lean4-translate", "test.ndjson", "out"], cwd=t))
+
+
 def fill_holes(path):
     """The set of holes that translating the file, with `sorry` for `cronch`, makes: each goal a
     theorem's construction links that is not another declaration's goal."""
-    text = path.read_text().replace("import Cronch\n", "")
-    text = re.sub(r"\bcronch\b", "sorry", text)
-    names = re.findall(r"^theorem ([^\s{]+?)(?:\.\{[^}]*\})?\s", text, re.M)
+    names = re.findall(r"^theorem ([^\s{]+?)(?:\.\{[^}]*\})?\s", path.read_text(), re.M)
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
-        (t / "Test.lean").write_text(text)
-        run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
-        lib = pathlib.Path(run(["lean", "--print-libdir"]).strip())
-        export = run(["leanexport", "Test", "--", *BUILTINS, *names], cwd=t,
-                     env={"LEAN_PATH": f".:{lib}", "PATH": os.environ["PATH"]})
-        (t / "test.ndjson").write_text(export)
-        summary = json.loads(run(["cronch-lean4-translate", "test.ndjson", "out"], cwd=t))
+        summary = translate(path, names, t)
         holes = set()
         for n in names:
             _, c, g = summary["refs"][n]
@@ -64,6 +90,61 @@ def fill_holes(path):
                 if link not in others and is_goal((t / "out" / link).read_bytes()):
                     holes.add(link)
         return holes
+
+
+def answers():
+    """The answers part; each check is a (name, passed, detail)."""
+    holes = root / "tests/Holes.lean"
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "store").mkdir()
+        summary = translate(root / "tests/store/TwoMulStep.lean", ["two_mul_step"], t / "store")
+        _, construction, goal = summary["refs"]["two_mul_step"]
+        node_dir = protocol / "node"
+        if not (node_dir / "node_modules/cronch-protocol").exists():
+            run(["npm", "install", "--silent", "--prefix", str(node_dir), str(protocol / "cronch-protocol.tgz")])
+        shutil.copy(root / "tests/node.mjs", node_dir / "node.mjs")
+        (t / "summary.json").write_text(json.dumps(summary))
+        node = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "summary.json")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        url = node.stdout.readline().strip()
+        kept = t / "answers"
+        out, _ = tactic(holes, "cronch.pull=true", f"cronch.node={url}", f"cronch.answers={kept}")
+        yield "asked", CLOSED.findall(out) == [(goal, construction)], out
+        binders = root / "tests/Binders.lean"
+        out, _ = tactic(binders, "cronch.pull=true", f"cronch.node={url}", f"cronch.answers={t / 'binders'}")
+        held = {r[2]: r[1] for r in summary["refs"].values() if r[0] == "value"}
+        closed, opened = CLOSED.findall(out), OPEN.findall(out)
+        yield "goals the node holds, and doesn't", (
+            all(held.get(g) == c for g, c in closed) and not any(g in held for g in opened)
+            and set(opened) | {g for g, _ in closed} == set(tactic_cids(binders))
+        ), f"closed {closed}\n  open {opened}"
+        node.stdin.close()
+        node.wait()
+        out, _ = tactic(holes, f"cronch.answers={kept}")
+        yield "offline", CLOSED.findall(out) == [(goal, construction)], out
+        proof = (t / "Proof.lean")
+        proof.write_text(holes.read_text() + "\n#print axioms double_even_split\n")
+        by_hand = (t / "ByHand.lean")
+        by_hand.write_text(holes.read_text().replace("by cronch", "(Nat.two_mul n).symm") +
+                           "\n#print axioms double_even_split\n")
+        axioms = re.compile(r"depends on axioms: (.*)")
+        got, want = axioms.findall(tactic(proof, f"cronch.answers={kept}")[0]), axioms.findall(tactic(by_hand)[0])
+        yield "axioms", got == want and got != [], f"cronch: {got}, by hand: {want}"
+        # Another goal's construction, given as this goal's answer.
+        other = t / "other"
+        shutil.copytree(kept, other)
+        pairs = (other / goal / "pairs").read_text().splitlines()
+        pairs[-1] = f"{pairs[-2].split()[0]} {goal}"
+        (other / goal / "pairs").write_text("\n".join(pairs) + "\n")
+        out, ok = tactic(holes, f"cronch.answers={other}")
+        yield "another goal's answer", not ok and not CLOSED.findall(out), out
+        changed = next(p for p in sorted((kept / goal).iterdir()) if p.name != "pairs")
+        data = bytearray(changed.read_bytes())
+        data[-1] ^= 1
+        changed.write_bytes(bytes(data))
+        out, ok = tactic(holes, f"cronch.answers={kept}")
+        yield "changed", not ok and not CLOSED.findall(out), out
 
 
 def main():
@@ -77,6 +158,11 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
+    for name, ok, detail in answers():
+        failed |= not ok
+        print(f"{'ok  ' if ok else 'FAIL'} answers: {name}")
+        if not ok:
+            print(f"  {detail}")
     sys.exit(1 if failed else 0)
 
 
