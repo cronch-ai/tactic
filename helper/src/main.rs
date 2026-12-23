@@ -16,7 +16,7 @@
 //! answer for `<goal>` or for a goal its answer cites. Nothing here is trusted: the tactic checks
 //! the answer with Lean's kernel before it uses it.
 
-use cronch_protocol::{accept, Call, Envelope, Hash, Object, Outcome, Payload};
+use cronch_protocol::{accept, Call, Envelope, Hash, Object, Outcome, Payload, Solve};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -73,7 +73,7 @@ impl Asker {
         let Object::Goal(g) = self.object(goal)? else {
             return Err(format!("{goal} isn't a goal"));
         };
-        let construction = match self.call(Call::Solve(g))? {
+        let construction = match self.call(Call::Solve(Solve::new(g)))? {
             Outcome::Object(o @ Object::Construction(_)) => o,
             Outcome::Object(_) => return Err(format!("the node answered {goal} with no construction")),
             _ => return Ok(false),
