@@ -20,16 +20,21 @@ first if there is none and this is the editor (or `cronch.pull` is set), then tr
 (`Cronch.quickProof`), whose proof is kept there as an answer too. The kernel checks the
 answer in this file's environment; an answer it rejects is an error. With no answer, `cronch`
 closes the goal as `sorry` does, with a warning that names it and links its page. With
-`cronch.name` off, a goal is named only to be looked up. -/
-syntax (name := cronch) "cronch" : tactic
+`cronch.name` off, a goal is named only to be looked up. `cronch [c₁, c₂]` also unfolds the
+constants `cᵢ` in the quick tactics. -/
+syntax (name := cronch) "cronch" (" [" ident,* "]")? : tactic
 
-@[tactic cronch] def evalCronch : Tactic := fun _ => do
+@[tactic cronch] def evalCronch : Tactic := fun stx => do
+  let hints ← match stx with
+    | `(tactic| cronch $[[$ids,*]]?) =>
+      (ids.map (·.getElems) |>.getD #[]).mapM fun i => realizeGlobalConstNoOverloadWithInfo i
+    | _ => throwUnsupportedSyntax
   -- What `cronch` itself does, naming the goal and checking its answer, isn't the proof's work:
   -- it has a `maxHeartbeats` of its own, and the declaration's doesn't count it. Each quick
   -- tactic has its own limit too.
   let heartbeats ← IO.getNumHeartbeats
-  try withCurrHeartbeats closeGoal finally IO.setNumHeartbeats heartbeats
-where closeGoal : TacticM Unit := do
+  try withCurrHeartbeats (closeGoal hints) finally IO.setNumHeartbeats heartbeats
+where closeGoal (hints : Array Name) : TacticM Unit := do
   let goal ← getMainGoal
   unless ← isProp (← goal.getType) do
     throwError "cronch: the goal is not a proposition"
@@ -38,7 +43,7 @@ where closeGoal : TacticM Unit := do
   let o ← getOptions
   let answers := System.FilePath.mk (cronch.answers.get o)
   let quick : TacticM (Option (Expr × TSyntax `tactic)) :=
-    if cronch.quick.get o then quickProof spec else pure none
+    if cronch.quick.get o then quickProof spec hints else pure none
   let close (value : Expr) (what : MessageData) : TacticM Unit := do
     unless ← isDefEq (← inferType value) (← goal.getType) do
       throwError "cronch: {what} proves{indentExpr (← inferType value)}\nnot the goal"
