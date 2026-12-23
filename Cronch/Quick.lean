@@ -1,0 +1,99 @@
+/-
+Quick tactics, on this machine: `grind`, `simp`, `omega` and `decide`, tried on the goal under a
+small heartbeat limit, in the file's own environment (its instances and attributes, which kernel
+form keeps none of). A proof one finds is kept as an answer, like a node's.
+-/
+import Lean
+import LeanExport.Parse
+import Cronch.Goal
+
+open Lean Elab Tactic Meta
+
+namespace Cronch
+
+register_option cronch.quick : Bool := {
+  defValue := true
+  descr := "Whether `cronch` tries quick tactics on a goal it has no answer for"
+}
+
+register_option cronch.heartbeats : Nat := {
+  defValue := 20000
+  descr := "The heartbeats (in thousands, as `maxHeartbeats`) each quick tactic may use"
+}
+
+/-- The quick tactics, in the order they are tried. -/
+def quickTactics : TacticM (List (TSyntax `tactic)) := do
+  return [← `(tactic| grind), ← `(tactic| simp), ← `(tactic| omega), ← `(tactic| decide)]
+
+/-- A proof of `spec` by the first quick tactic that closes it, and that tactic. `spec` is the
+closed goal, so the tactics see no local variable, only what the goal states: a proof that used
+a hypothesis the goal doesn't close over would not prove the goal. Nothing a failed tactic does
+is kept. -/
+def quickProof (spec : Expr) : TacticM (Option (Expr × TSyntax `tactic)) := do
+  let limit := cronch.heartbeats.get (← getOptions) * 1000
+  for tac in ← quickTactics do
+    let s ← saveState
+    let found ← tryCatchRuntimeEx
+      (withTheReader Core.Context ({ · with maxHeartbeats := limit }) <| withCurrHeartbeats <|
+        Term.withoutErrToSorry <| withLCtx {} {} do
+          let m ← mkFreshExprMVar spec .syntheticOpaque
+          let rest ← Tactic.run m.mvarId! (evalTactic (← `(tactic| (intros; $tac:tactic))))
+          let proof ← instantiateMVars m
+          if rest.isEmpty && !proof.hasMVar && !proof.hasSorry then return some proof
+          return none)
+      fun _ => pure none
+    if let some proof := found then return some (proof, tac)
+    s.restore
+  return none
+
+/-- Writes `proof`, a proof of `spec` whose goal is `goal`, to `dir` as an answer: `pairs`, one
+`<construction> <goal>` line per theorem its translation has, each after the theorems it uses
+and `goal`'s last; `refs`, the translator's names for the file's constants, by which the answer's
+constants are named back (`fileNames`); and every object `objects` (the goal's own) lacks. The
+construction that proves `goal`. -/
+def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
+    (objects dir : System.FilePath) : MetaM String := do
+  let aux := `_cronch_goal
+  let lines ← exportSpec spec us aux proof
+  withTranslation lines fun summary out => do
+    let refs := summary.getObjValD "refs"
+    let pair (n : Name) : Option (String × String) := match refs.getObjValD n.toString with
+      | .arr #[.str "value", .str c, .str g] => some (c, g)
+      | _ => none
+    let some (construction, g) := pair aux
+      | throwError "cronch: no construction for the proof in the translator's summary"
+    unless g == goal do
+      throwError "cronch: the proof's statement translates to {g}, not the goal {goal}"
+    let exported ← LeanExport.parseStream (.ofBuffer (← IO.mkRef { data := lines.toUTF8 }))
+    -- Each goal's construction: the first theorem's that has it as its statement.
+    let mut answers : Std.HashMap String String := {}
+    for n in exported.constOrder do
+      if let some (c, g) := pair n then
+        if n != aux && !answers.contains g then answers := answers.insert g c
+    -- Only the theorems the construction reaches are cited: the others' answers would be checked
+    -- for nothing.
+    let links (o : String) : List String := match summary.getObjValD "objects" |>.getObjValD o with
+      | .arr ls => ls.toList.filterMap (·.getStr?.toOption)
+      | _ => []
+    let mut reached : Std.HashSet String := {}
+    let mut todo := [construction]
+    while !todo.isEmpty do
+      let o := todo.head!
+      todo := todo.tail!
+      unless reached.contains o do
+        reached := reached.insert o
+        todo := links o ++ (answers[o]?.toList.filter (· != construction)) ++ todo
+    let mut pairs : Array (String × String) := #[]
+    for n in exported.constOrder do
+      if let some (c, g) := pair n then
+        if n != aux && reached.contains c && answers[g]? == some c then pairs := pairs.push (c, g)
+    pairs := pairs.push (construction, goal)
+    IO.FS.createDirAll dir
+    for e in ← out.readDir do
+      unless ← (objects / e.fileName).pathExists do
+        IO.FS.writeBinFile (dir / e.fileName) (← IO.FS.readBinFile e.path)
+    IO.FS.writeFile (dir / "refs") refs.compress
+    IO.FS.writeFile (dir / "pairs") <| String.join (pairs.toList.map fun (c, g) => s!"{c} {g}\n")
+    return construction
+
+end Cronch

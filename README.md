@@ -2,7 +2,8 @@
 
 `by cronch`, a Lean tactic you write where you would write `sorry`. It turns the goal in front of
 it into a [Cronch](https://github.com/cronch-ai/protocol) goal on your machine, and closes it with
-a node's answer, checked by Lean's own kernel, if there is one.
+a node's answer, or a proof `grind`, `simp`, `omega` or `decide` finds on your machine, checked by
+Lean's own kernel.
 
 ```lean
 import Cronch
@@ -39,7 +40,9 @@ flowchart LR
   C --> A{".cronch/answers/CID?"}
   A -- "no, in the editor" --> N["ask the node: solve, fetch"] --> A
   A -- yes --> K["cronch-compose, then Lean's kernel, in this file"] --> D["goal closed"]
-  A -- "no" --> O["open goal + link, as sorry"]
+  A -- "no" --> Q{"grind, simp, omega, decide"}
+  Q -- "a proof" --> S["keep it as the answer"] --> A
+  Q -- "none" --> O["open goal + link, as sorry"]
 ```
 
 - **Asking** happens in the editor only (or with `set_option cronch.pull true`): the `cronch`
@@ -47,6 +50,11 @@ flowchart LR
   store alone, then answers the lemmas that answer cites the same way, and fetches every object
   your machine lacks. It writes them to `.cronch/answers/<goal>/`. `set_option cronch.ask false`
   keeps the goal from ever leaving your machine.
+- **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega` and
+  `decide`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
+  on the goal itself, `∀` the variables it uses: they see no hypothesis the goal doesn't state, so
+  their proof is an answer to the goal. It is kept in `.cronch/answers/<goal>/` like a node's
+  answer, and checked the same way. `set_option cronch.quick false` turns them off.
 - **Building** never asks: it reads `.cronch/answers/`, which you commit, like
   `lake-manifest.json`. So a build is offline and the same every time, and doesn't need the helper.
 - **Checking** happens on every build: the protocol's `cronch-compose` turns each answer into Lean
@@ -54,11 +62,13 @@ flowchart LR
   answer that adds an axiom is refused, and one the kernel rejects (a changed byte, another goal's
   answer) fails the build. The node is never trusted.
 
-Constants the answer uses go under `<declaration>.cronch.<CID>`: translation keeps no names, so
-`HAdd` and `HMul`, which differ only by names, have one CID, and an answer can't say which it
-means. The kernel decides that the answer's statement is the goal, by unfolding both.
+A constant the answer uses is the file's own where the translation names it and its type is the
+file's constant's type, renamed. The others go under `<declaration>.cronch.<CID>`: translation
+keeps no names, so `HAdd` and `HMul`, which differ only by names, have one CID, and an answer
+can't say which it means. So does `LT.lt`, whose type names `LT`, one CID with `LE`. The kernel
+decides that the answer's statement is the goal, by unfolding both.
 
-Local quick tactics, bounties and private tasks follow the design in cronch-ai/platform
+Bounties, private tasks and quick tactics on a node follow the design in cronch-ai/platform
 `docs/2026-12-23-by-cronch.md`.
 
 ## Use
@@ -69,7 +79,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.2.0"
+rev = "v0.3.0"
 ```
 
 The tactic runs two release assets of cronch-ai/protocol, at the version `protocol-release` pins:
@@ -87,4 +97,6 @@ For each file in `tests/`, the CIDs the tactic prints must equal the holes that 
 the protocol's translator make from the same file with `sorry` for `cronch`. Then the protocol's
 reference node (`tests/node.mjs`, needs Node.js) holds `tests/store/TwoMulStep.lean`, and the
 tactic must close `tests/Holes.lean`'s goal with its answer, asked and then offline, and fail on a
-changed answer (the checks are listed at the top of `scripts/test.py`).
+changed answer; and `grind` must close `tests/Quick.lean`'s goal with no node, with the same
+construction the protocol's translator makes from that proof written by hand (the checks are
+listed at the top of `scripts/test.py`).
