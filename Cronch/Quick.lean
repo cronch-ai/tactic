@@ -1,7 +1,9 @@
 /-
 Quick tactics, on this machine: `grind`, `simp`, `omega` and `decide`, tried on the goal under a
 small heartbeat limit, in the file's own environment (its instances and attributes, which kernel
-form keeps none of). A proof one finds is kept as an answer, like a node's.
+form keeps none of); then `grind` and `simp` again, unfolding the file's own definitions the goal
+uses and any constants `cronch [...]` names. A proof one finds is kept as an answer, like a
+node's.
 -/
 import Lean
 import LeanExport.Parse
@@ -28,17 +30,51 @@ register_option cronch.heartbeats : Nat := {
   descr := "The heartbeats (in thousands, as `maxHeartbeats`) each quick tactic may use"
 }
 
-/-- The quick tactics, in the order they are tried. -/
-def quickTactics : TacticM (List (TSyntax `tactic)) := do
-  return [← `(tactic| grind), ← `(tactic| simp), ← `(tactic| omega), ← `(tactic| decide)]
+/-- The definitions of this file that `e` uses, and those they use in turn, in the order they are
+found. Imported definitions have the library's own simp lemmas; this file's have none. -/
+def fileDefs (e : Expr) : MetaM (Array Name) := do
+  let env ← getEnv
+  let mut seen : NameSet := {}
+  let mut defs := #[]
+  let mut todo := e.getUsedConstants.toList
+  while !todo.isEmpty do
+    let c := todo.head!
+    todo := todo.tail!
+    if seen.contains c then continue
+    seen := seen.insert c
+    let some (.defnInfo d) := env.find? c | continue
+    if (env.getModuleIdxFor? c).isSome || c.isInternal || isInstanceCore env c ||
+        (env.getProjectionFnInfo? c).isSome || isMatcherCore env c then continue
+    defs := defs.push c
+    todo := d.value.getUsedConstants.toList ++ todo
+  return defs
+
+/-- The quick tactics, in the order they are tried: each alone, then, if there is anything to
+unfold (`unfold`, by name), `grind` and `simp` with it. `simp` also states a function equation
+point by point (`funext_iff`) and a statement about every `i : Fin (n + 1)` for `0` and each
+successor (`Fin.forall_fin_succ`), so `f = g` on `Fin 3` becomes three equations; `grind` gets
+what `simp` leaves. -/
+def quickTactics (unfold : Array Name) : MetaM (List (TSyntax `tactic)) := do
+  let alone := [← `(tactic| grind), ← `(tactic| simp), ← `(tactic| omega), ← `(tactic| decide)]
+  if unfold.isEmpty then return alone
+  let ids ← unfold.mapM fun n => return mkIdent (← unresolveNameGlobal n)
+  let grindArgs : Array (TSyntax `Lean.Parser.Tactic.grindParam) ←
+    ids.mapM fun i => `(Lean.Parser.Tactic.grindParam| $i:ident)
+  let simpArgs : Array (TSyntax `Lean.Parser.Tactic.simpLemma) ←
+    (ids ++ #[mkIdent ``funext_iff, mkIdent ``Fin.forall_fin_succ]).mapM fun i =>
+      `(Lean.Parser.Tactic.simpLemma| $i:ident)
+  return alone ++
+    [← `(tactic| grind [$grindArgs,*]), ← `(tactic| (simp [$simpArgs,*] <;> grind))]
 
 /-- A proof of `spec` by the first quick tactic that closes it, and that tactic. `spec` is the
 closed goal, so the tactics see no local variable, only what the goal states: a proof that used
 a hypothesis the goal doesn't close over would not prove the goal. Nothing a failed tactic does
 is kept. -/
-def quickProof (spec : Expr) : TacticM (Option (Expr × TSyntax `tactic)) := do
+def quickProof (spec : Expr) (hints : Array Name := #[]) :
+    TacticM (Option (Expr × TSyntax `tactic)) := do
   let limit := cronch.heartbeats.get (← getOptions) * 1000
-  for tac in ← quickTactics do
+  let defs ← fileDefs spec
+  for tac in ← quickTactics (defs ++ hints.filter (!defs.contains ·)) do
     let s ← saveState
     let found ← tryCatchRuntimeEx
       (withTheReader Core.Context ({ · with maxHeartbeats := limit }) <| withCurrHeartbeats <|

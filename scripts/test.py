@@ -78,7 +78,7 @@ def translate(path, names, t):
     """The translator's summary of the file's theorems `names`, with `sorry` for `cronch`, and the
     objects, in `t/out`."""
     text = path.read_text().replace("import Cronch\n", "")
-    text = re.sub(r"\bcronch\b", "sorry", text)
+    text = re.sub(r"\bcronch\b( \[[^\]]*\])?", "sorry", text)
     (t / "Test.lean").write_text(text)
     run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
     lib = pathlib.Path(run(["lean", "--print-libdir"]).strip())
@@ -252,6 +252,27 @@ def quick():
             CLOSED.findall(out) == [(goal, construction)] and len(OPEN.findall(out)) == 1, out
 
 
+def unfold():
+    """Quick tactics unfold the file's own definitions and the constants `cronch [...]` names, and
+    the tactic each reports, pasted in place of `cronch`, proves the goal."""
+    path = root / "tests/Unfold.lean"
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        out, _ = tactic(path, "cronch.name=false", f"cronch.answers={t / 'none'}")
+        found = re.findall(r"cronch: goal closed by `(.*)`", out)
+        yield "unfolded: three closed, the goal without the name open", (
+            found == ["grind [coeff]", "grind [step]", "grind [mul_self_mod]"] and
+            out.count("cronch: open goal, not named") == 1), out
+        text = path.read_text()
+        for tac in found:
+            text = re.sub(r"\bcronch\b( \[[^\]]*\])?(?=\n)", tac, text, count=1)
+        pasted = t / "Pasted.lean"
+        pasted.write_text(text)
+        out, ok = tactic(pasted, f"cronch.answers={t / 'none'}")
+        yield "pasted in place of cronch, each tactic proves its goal", (
+            ok and "error" not in out and out.count("cronch: open goal") == 1), f"{text}\n{out}"
+
+
 def heartbeats():
     """`cronch`'s own work isn't counted against the declaration's `maxHeartbeats`."""
     with tempfile.TemporaryDirectory() as t:
@@ -271,7 +292,7 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
-    for part, checks in [("answers", answers), ("quick", quick), ("heartbeats", heartbeats)]:
+    for part, checks in [("answers", answers), ("quick", quick), ("unfold", unfold), ("heartbeats", heartbeats)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
