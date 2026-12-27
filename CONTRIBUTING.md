@@ -35,6 +35,12 @@ Before you open a PR, check:
 2. Does each claim in the body point at a test, a line, or the spec?
 3. Is there a paragraph you could delete without losing anything the tests already show? Delete it.
 
+Pull requests merge by rebase-merge, always: each commit lands on `main` as it is, with no merge
+commit. So a branch holds no merge commits either. To catch up with `main`, rebase onto it
+(`git rebase origin/main`, or `git rebase --onto origin/main <old base>` for a branch stacked on one
+that merged) and push with `--force-with-lease`. Never merge `main` into a branch: GitHub then
+refuses to rebase-merge it.
+
 ## Expand or contract
 
 A fix restores what the protocol or the design already says. Every other change does one of two
