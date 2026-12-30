@@ -57,9 +57,10 @@ flowchart LR
   ever leaving your machine.
 - **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega` and
   `decide`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
-  on the goal itself, `∀` the variables it uses: they see no hypothesis the goal doesn't state, so
-  their proof is an answer to the goal. It is kept in `.cronch/answers/<goal>/` like a node's
-  answer, and checked the same way. `set_option cronch.quick false` turns them off.
+  on the goal itself, `∀` every hypothesis in scope (as `revert` would leave it): they see no
+  hypothesis the goal doesn't state, so their proof is an answer to the goal. It is kept in
+  `.cronch/answers/<goal>/` like a node's answer, and checked the same way. `set_option
+  cronch.quick false` turns them off.
 - **Naming** a goal exports and translates everything it uses, which takes seconds on Mathlib.
   `set_option cronch.name false` names a goal only to look it up (in the editor, with
   `cronch.pull`, or when `.cronch/answers/` exists): otherwise an open goal is reported without

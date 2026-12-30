@@ -1,7 +1,8 @@
 """Checks `by cronch`, in two parts.
 
 Goals: for each tests/*.lean, the CIDs the tactic prints are the holes that translating the same
-file, with `sorry` for each `cronch`, makes. A line `-- expect: <cid>` names a CID it must print.
+file, with `revert_all; sorry` for each `cronch`, makes: every hypothesis is kept in the goal. A
+line `-- expect: <cid>` names a CID it must print.
 
 Answers: the protocol's reference node (tests/node.mjs) holds tests/store/TwoMulStep.lean, and
 tests/Holes.lean's goal is `two_mul_step`'s. Asked, the tactic closes the goal with
@@ -21,6 +22,9 @@ theorem of the goal, makes; a build with quick tactics off closes the goal with 
 the goal no tactic proves stays open. With `cronch.name` off and no answers, `grind`'s proof
 closes the goal as found, nothing is named or kept, and the other goal stays open; with the
 answer kept, the goal is named to look it up and closed by it.
+
+Hypotheses: tests/Hypotheses.lean's goals, each true only with a hypothesis its conclusion
+doesn't mention (one of them a `let`'s value), are closed by quick tactics.
 
 Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose statement cites a goal
 two of Lean's theorems prove, is closed on the next build by the answer it kept.
@@ -80,11 +84,23 @@ def is_goal(obj: bytes) -> bool:
     return obj[1:6] == b"dspec"
 
 
+# `revert_all`: every hypothesis reverted into the goal, as `revert` does. `by cronch`'s goal is
+# the hole of `revert_all; sorry`, so it keeps the hypotheses the conclusion doesn't mention.
+REVERT_ALL = """import Lean
+open Lean Elab Tactic in
+elab "revert_all" : tactic => liftMetaTactic fun g => do
+  let fvars := (← g.getDecl).lctx.foldl (init := #[]) fun acc d =>
+    if d.isImplementationDetail then acc else acc.push d.fvarId
+  let (_, g) ← g.revert fvars (preserveOrder := true) (clearAuxDeclsInsteadOfRevert := true)
+  return [g]
+"""
+
+
 def translate(path, names, t):
-    """The translator's summary of the file's theorems `names`, with `sorry` for `cronch`, and the
-    objects, in `t/out`."""
-    text = path.read_text().replace("import Cronch\n", "")
-    text = re.sub(r"\bcronch\b( \[[^\]]*\])?", "sorry", text)
+    """The translator's summary of the file's theorems `names`, with `revert_all; sorry` for
+    `cronch`, and the objects, in `t/out`."""
+    text = path.read_text().replace("import Cronch\n", REVERT_ALL)
+    text = re.sub(r"\bcronch\b( \[[^\]]*\])?", "(revert_all; sorry)", text)
     (t / "Test.lean").write_text(text)
     run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
     lib = pathlib.Path(run(["lean", "--print-libdir"]).strip())
@@ -268,6 +284,15 @@ def quick():
             CLOSED.findall(out) == [(goal, construction)] and len(OPEN.findall(out)) == 1, out
 
 
+def hypotheses():
+    """Goals that are true only with hypotheses their conclusion doesn't mention: each kept, and
+    closed by a quick tactic."""
+    with tempfile.TemporaryDirectory() as t:
+        out, ok = tactic(root / "tests/Hypotheses.lean", f"cronch.answers={pathlib.Path(t) / 'answers'}")
+        yield "hypotheses kept: all three closed", ok and len(CLOSED.findall(out)) == 3 and \
+            not OPEN.findall(out), out
+
+
 def unfold():
     """Quick tactics unfold the file's own definitions and the constants `cronch [...]` names, and
     the tactic each reports, pasted in place of `cronch`, proves the goal."""
@@ -343,8 +368,8 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
-    for part, checks in [("answers", answers), ("quick", quick), ("unfold", unfold), ("kept", kept),
-                         ("heartbeats", heartbeats), ("fresh", fresh)]:
+    for part, checks in [("answers", answers), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
+                         ("kept", kept), ("heartbeats", heartbeats), ("fresh", fresh)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")

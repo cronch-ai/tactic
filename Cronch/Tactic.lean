@@ -38,7 +38,8 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
   let goal ← getMainGoal
   unless ← isProp (← goal.getType) do
     throwError "cronch: the goal is not a proposition"
-  let (xs, spec) ← closedSpec goal
+  -- The goal with its hypotheses, closed: what is named, asked, proved, and left open.
+  let (goal, spec) ← closedGoal goal
   let us := specLevelParams spec (← Term.getLevelNames).reverse
   let o ← getOptions
   let answers := System.FilePath.mk (cronch.answers.get o)
@@ -56,7 +57,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     let why := if found then m!"`cronch.name` is off"
       else m!"`{cronch.translate.get o}` is not installed"
     if let some (proof, tac) ← quick then
-      close (mkAppN proof xs).headBeta m!"`{← oneLine tac}`"
+      close proof m!"`{← oneLine tac}`"
       logInfo m!"cronch: goal closed by `{← oneLine tac}`, not named ({why})"
       replaceMainGoal []
       return
@@ -76,7 +77,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     if !answered then
       if let some (proof, tac) ← quick then
         unless cronch.name.get o do
-          close (mkAppN proof xs).headBeta m!"`{← oneLine tac}`"
+          close proof m!"`{← oneLine tac}`"
           logInfo m!"cronch: goal {cid} closed by `{← oneLine tac}`\n{goalPage cid}"
           return
         discard <| saveAnswer spec us proof cid objects dir
@@ -87,7 +88,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
       goal.admit
       return
     let (proof, c) ← addAnswer dir objects summary
-    close (mkAppN (.const proof (us.map mkLevelParam)) xs) m!"{dir}"
+    close (.const proof (us.map mkLevelParam)) m!"{dir}"
     logInfo m!"cronch: goal {cid} closed by {c}{found}, checked by Lean's kernel\n{goalPage cid}"
   replaceMainGoal []
 

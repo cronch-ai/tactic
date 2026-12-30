@@ -1,13 +1,13 @@
 import Cronch
 
--- Holes that close over some binders and not others, in tactic proofs.
+-- Holes in tactic proofs, each closed over every hypothesis in scope.
 
 -- Under `intro`: the hole is the whole statement.
 theorem under_intro : ∀ n : Nat, n + 0 = n := by
   intro n
   cronch
 
--- Uses `b` and `a`, and `α` through their types; not `c` or `h`.
+-- Keeps `h` and `c`, which the conclusion doesn't use.
 theorem some_binders.{u} {α : Sort u} (a b : α) (h : a = b) (c : Nat) : b = a := by
   have k : b = a := by cronch
   exact k
@@ -16,7 +16,7 @@ theorem some_binders.{u} {α : Sort u} (a b : α) (h : a = b) (c : Nat) : b = a 
 theorem one_universe.{u, v} {α : Sort u} {β : Sort v} (x : α) (y : β) : y = y := by
   cronch
 
--- A `let`: closed over by its type.
+-- A `let`: kept with its value.
 theorem under_let (n : Nat) : n + 1 = n + 1 := by
   let m := n + 1
   have k : m = m := by cronch
