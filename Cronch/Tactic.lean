@@ -13,9 +13,6 @@ open Lean Elab Tactic Meta
 
 namespace Cronch
 
-/-- The page of a goal. -/
-def goalPage (cid : String) : String := s!"https://cronch.org/goals/{cid}"
-
 /-- `cronch` closes the goal with the answer in `.cronch/answers/<goal>`, asking the node for one
 first if there is none and this is the editor (or `cronch.pull` is set), then trying quick tactics
 (`Cronch.quickProof`), whose proof is kept there as an answer too. The kernel checks the

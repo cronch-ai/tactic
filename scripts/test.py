@@ -12,7 +12,8 @@ kept; asked about tests/Binders.lean's goals, it closes those the node holds (`k
 answer with one byte changed, fails the build; and the build of a file whose proof uses
 the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked of a
 node that holds tests/store/TwoMulSelf.lean's proof and none of the library's, it closes
-tests/Local.lean's goal, each library lemma the proof cites being the file's own. Asked about
+tests/Local.lean's goal, each library lemma the proof cites being the file's own; without the
+proof of a lemma neither has, the goal stays open and the warning states that lemma. Asked about
 tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal and `double`, the
 one object it links that the node's language doesn't reach. A node that holds only its language
 answers that `solve` `missing`; the tactic sends it once more, with everything the goal reaches
@@ -237,6 +238,21 @@ def answers():
         ), f"{out}\n  {solves} solves"
         out, _ = tactic(local, "cronch.quick=false", f"cronch.answers={t / 'local-answers'}")
         yield "library lemmas, offline", CLOSED.findall(out) == closed and "sorryAx" not in out, out
+        # The same node without the proof of `omega`'s own helper, which no library has: the goal stays
+        # open, and the warning says what is still to prove (a goal keeps no variable names).
+        (t / "part.json").write_text(json.dumps({"refs": {"two_mul_self": own_refs["two_mul_self"]}}))
+        part = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "self/out"), str(t / "part.json")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        part_url = part.stdout.readline().strip()
+        out, _ = tactic(local, "cronch.pull=true", "cronch.quick=false", f"cronch.node={part_url}",
+                        f"cronch.answers={t / 'part-answers'}")
+        stop(part)
+        [helper] = [r[2] for n, r in own_refs.items() if n != "two_mul_self"]
+        yield "the lemma an answer lacks", (
+            OPEN.findall(out) == [closed[0][0]] and not (t / "part-answers" / closed[0][0]).exists()
+            and "a lemma this file doesn't prove: ∀ (x : Nat), ¬x + x = 2 * x → False" in out
+            and f"https://cronch.org/goals/{helper}" in out
+        ), out
         out, _ = tactic(holes, f"cronch.answers={kept}")
         yield "offline", CLOSED.findall(out) == [(goal, construction)], out
         proof = (t / "Proof.lean")

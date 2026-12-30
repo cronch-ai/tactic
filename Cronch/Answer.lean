@@ -10,6 +10,9 @@ open Lean Meta
 
 namespace Cronch
 
+/-- The page of a goal. -/
+def goalPage (cid : String) : String := s!"https://cronch.org/goals/{cid}"
+
 register_option cronch.ask : Bool := {
   defValue := true
   descr := "Whether `cronch` may ask a node about a goal, which tells the node the goal"
