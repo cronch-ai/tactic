@@ -228,11 +228,13 @@ def answers():
         local = root / "tests/Local.lean"
         out, _ = tactic(local, "cronch.pull=true", "cronch.quick=false", f"cronch.node={alone_url}",
                         f"cronch.answers={t / 'local-answers'}")
-        solves = stop(alone)["solves"]
+        got = stop(alone)
+        solves, fetches = got["solves"], got["fetches"]
         closed = [(own_refs["two_mul_self"][2], own_refs["two_mul_self"][1])]
         yield "library lemmas are the file's own", (
             CLOSED.findall(out) == closed and "sorryAx" not in out and solves == len(own_refs) == 2
-        ), f"{out}\n  {solves} solves"
+            and fetches == 0
+        ), f"{out}\n  {solves} solves, {fetches} fetches"
         out, _ = tactic(local, "cronch.quick=false", f"cronch.answers={t / 'local-answers'}")
         yield "library lemmas, offline", CLOSED.findall(out) == closed and "sorryAx" not in out, out
         # The same node without the proof of `omega`'s own helper, which no library has: the goal stays

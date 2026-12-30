@@ -10,8 +10,8 @@
 // lean4 but hasn't read Lean's own definitions, so it answers `missing` for a goal that links
 // them. With --signed-only it holds nothing it can send, and answers every `solve` that it wants
 // it signed (signed-v1.md, Section 7), as the platform's node does on a miss. It prints its URL, then serves until stdin closes, then prints the objects a `solve`
-// carried to it, as a JSON list of their CIDs, and the number of `solve`s it answered, on one
-// line: {"carried": [...], "solves": n}.
+// carried to it, as a JSON list of their CIDs, and the numbers of `solve`s it answered and of
+// `fetch`es, on one line: {"carried": [...], "solves": n, "fetches": n}.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -30,16 +30,18 @@ for (const ref of Object.values(JSON.parse(fs.readFileSync(summaryFile, "utf8"))
   if (ref[0] === "value" && objects.has(ref[1])) constructions.set(ref[2], objects.get(ref[1]));
 }
 let solves = 0;
+let fetches = 0;
+const languages = [...objects].filter(([, o]) => o.type === "language").map(([h]) => h);
 const node = {
   key: newKey(),
   objects,
+  languages,
   solve: (goal) => {
     solves += 1;
     if (only === "--signed-only") return signatureRequired;
     return constructions.get(cronch.contentHash({ ...goal, type: "goal" }));
   },
 };
-const languages = [...objects].filter(([, o]) => o.type === "language").map(([h]) => h);
 
 // The reference node's `serve`, with a descriptor that lists `languages`.
 let described;
@@ -49,7 +51,9 @@ const server = http.createServer(async (request, response) => {
   }
   const parts = [];
   for await (const part of request) parts.push(part);
-  const answered = await answer(node, new Uint8Array(Buffer.concat(parts)));
+  const bytes = new Uint8Array(Buffer.concat(parts));
+  if (cronch.decodeEnvelope(bytes).payload.type === "fetch") fetches += 1;
+  const answered = await answer(node, bytes);
   if (answered.status !== 200) return response.writeHead(answered.status).end();
   response.writeHead(200, { "content-type": "application/cbor" }).end(answered.body);
 });
@@ -69,6 +73,6 @@ process.stdin.resume();
 process.stdin.on("end", () => {
   server.close();
   const carried = [...objects.keys()].filter((h) => !stored.has(h)).sort();
-  console.log(JSON.stringify({ carried, solves }));
+  console.log(JSON.stringify({ carried, solves, fetches }));
   process.exit(0);
 });

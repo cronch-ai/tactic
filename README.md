@@ -50,10 +50,12 @@ flowchart LR
   store alone. The `solve` carries what the goal links that the node's languages don't reach,
   such as a definition of your file, so the node can read the goal and give it a page. If the
   node answers `missing`, it sends the `solve` once more with the objects listed and everything
-  they reach. Then it
-  answers the lemmas that answer cites the same way, and fetches every object your machine lacks.
-  It writes them to `.cronch/answers/<goal>/`. If it has no answer, the open goal's
-  warning gives the node's reason. `set_option cronch.ask false` keeps the goal from
+  they reach. An answer comes with the objects it links, and any your machine still lacks are
+  fetched one by one. A lemma the answer cites is your file's own if one of its theorems, imports
+  included, has the same statement and doesn't rest on `sorry`; the node is asked only for the
+  others. All of it is written to `.cronch/answers/<goal>/`. If the node has no answer, the open
+  goal's warning gives its reason, and if the answer cites a lemma that neither your file nor the
+  node proves, that lemma's statement. `set_option cronch.ask false` keeps the goal from
   ever leaving your machine.
 - **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega` and
   `decide`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
@@ -90,7 +92,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.9.3"
+rev = "v0.9.4"
 ```
 
 That is all the example above needs. With none of the protocol's tools installed, `cronch` can't
