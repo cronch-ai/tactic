@@ -63,7 +63,7 @@ flowchart LR
   `set_option cronch.name false` names a goal only to look it up (in the editor, with
   `cronch.pull`, or when `.cronch/answers/` exists): otherwise an open goal is reported without
   its CID, and a quick tactic's proof closes the goal as found, not kept. For agents, whose
-  builds run often and offline.
+  builds run often and offline. With no `cronch-lean4-translate` installed, no goal is named.
 - **Building** never asks: it reads `.cronch/answers/`, which you commit, like
   `lake-manifest.json`. So a build is offline and the same every time, and doesn't need the helper.
 - **Checking** happens on every build: the protocol's `cronch-compose` turns each answer into Lean
@@ -88,7 +88,14 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.9.1"
+rev = "v0.9.2"
+```
+
+That is all the example above needs. With none of the protocol's tools installed, `cronch` can't
+name a goal, so it acts as with `cronch.name` off, and `lake build` prints:
+
+```
+cronch: goal closed by `grind`, not named (`cronch-lean4-translate` is not installed)
 ```
 
 The tactic has its own version. Each release has a `release.json` asset that says which protocol
@@ -98,9 +105,10 @@ release it speaks, the one `protocol-release` pins, with each protocol asset's S
 curl -fsSL https://github.com/cronch-ai/tactic/releases/latest/download/release.json | jq -r .protocol.version
 ```
 
-Its notes open with the same version. The tactic runs two release assets of cronch-ai/protocol, at
-that version: `cronch-lean4-translate` and `cronch-compose`. Put them on `PATH`, or name them with
-`set_option cronch.translate` and `cronch.compose`. `scripts/protocol.sh` downloads and checks
+Its notes open with the same version. To name goals, keep answers and check a node's, the tactic
+runs two release assets of cronch-ai/protocol, at that version: `cronch-lean4-translate` and
+`cronch-compose`. Put them on `PATH`, or name them with `set_option cronch.translate` and
+`cronch.compose`. `scripts/protocol.sh` downloads and checks
 them. To ask a node, the editor also needs the helper: `cargo install --path helper` (or
 `cronch.helper`).
 

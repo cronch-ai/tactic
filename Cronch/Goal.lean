@@ -15,6 +15,13 @@ register_option cronch.translate : String := {
   descr := "The protocol's `cronch-lean4-translate` binary, by path or by name on PATH"
 }
 
+/-- Whether `cronch.translate` names a file, by path or by name on `PATH`. -/
+def translatorFound : CoreM Bool := do
+  let cmd := cronch.translate.get (← getOptions)
+  if cmd.contains '/' then return ← System.FilePath.pathExists cmd
+  let path := (← IO.getEnv "PATH").getD ""
+  path.splitOn ":" |>.anyM fun d => (System.FilePath.mk d / cmd).pathExists
+
 /-- The built-ins (protocol `spec/languages/lean4.md`, "The Built-in Table"). The translator makes the
 language from them when the export declares them all. -/
 def builtins : List Name := [

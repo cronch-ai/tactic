@@ -28,6 +28,9 @@ two of Lean's theorems prove, is closed on the next build by the answer it kept.
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
+Fresh: the README's setup and example, in an empty folder with only the Lake dependency and none
+of the protocol's tools, builds, `grind` closing the goal unnamed.
+
 python3 scripts/test.py  (after `lake build` and `cargo build --release` in helper/; it takes
 `leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
 """
@@ -262,7 +265,7 @@ def unfold():
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
         out, _ = tactic(path, "cronch.name=false", f"cronch.answers={t / 'none'}")
-        found = re.findall(r"cronch: goal closed by `(.*)`", out)
+        found = re.findall(r"cronch: goal closed by `([^`]*)`", out)
         yield "unfolded: three closed, the goal without the name open", (
             found == ["grind [coeff]", "grind [step]", "grind [mul_self_mod]"] and
             out.count("cronch: open goal, not named") == 1), out
@@ -288,6 +291,29 @@ def kept():
         yield "the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out
 
 
+def fresh():
+    """The README's setup and example, in an empty folder with only the Lake dependency (by path,
+    for this checkout) and none of the protocol's tools on PATH: the build passes, `grind` closing
+    the goal unnamed."""
+    readme = (root / "README.md").read_text()
+    example = re.search(r"```lean\n(.*?)```", readme, re.S).group(1)
+    require = re.search(r"```toml\n(\[\[require\]\].*?)```", readme, re.S).group(1)
+    require = re.sub(r'git = .*\nrev = .*\n', f'path = "{root}"\n', require)
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "lakefile.toml").write_text(
+            f'name = "fresh"\ndefaultTargets = ["Fresh"]\n\n[[lean_lib]]\nname = "Fresh"\n\n{require}')
+        shutil.copy(root / "lean-toolchain", t)
+        (t / "Fresh.lean").write_text(example)
+        path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d != str(protocol))
+        out = subprocess.run(["lake", "build"], capture_output=True, text=True, cwd=t,
+                             env={**os.environ, "PATH": path})
+        yield "README example builds with no protocol tools", (
+            out.returncode == 0 and
+            "cronch: goal closed by `grind`, not named (`cronch-lean4-translate` is not installed)"
+            in out.stdout), out.stdout + out.stderr
+
+
 def heartbeats():
     """`cronch`'s own work isn't counted against the declaration's `maxHeartbeats`."""
     with tempfile.TemporaryDirectory() as t:
@@ -308,7 +334,7 @@ def main():
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
     for part, checks in [("answers", answers), ("quick", quick), ("unfold", unfold), ("kept", kept),
-                         ("heartbeats", heartbeats)]:
+                         ("heartbeats", heartbeats), ("fresh", fresh)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
