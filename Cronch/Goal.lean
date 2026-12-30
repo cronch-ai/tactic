@@ -68,7 +68,11 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
     withOptions (warn.sorry.set · false) do
       addDecl <| .thmDecl { name := aux, levelParams := us, type := spec, value }
     let env ← getEnv
+    -- Exporting all a Mathlib goal uses allocates a lot, which Lean counts as heartbeats; it isn't
+    -- elaboration, so they are given back, or the next step of `cronch` runs out.
+    let heartbeats ← IO.getNumHeartbeats
     let (out, _) ← IO.FS.withIsolatedStreams (LeanExport.dumpEnv env (builtins ++ [aux]))
+    IO.setNumHeartbeats heartbeats
     return out
 
 /-- What translating the `lean4export` lines `lines` makes, which `k` is given: the translator's
