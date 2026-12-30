@@ -187,6 +187,16 @@ def answers():
         yield "missing, sent once more", (
             OPEN.findall(out) == [refs["double_even"][2]] and got["solves"] == 2 and got["carried"] == sorted(goal_reach)
         ), f"{out}\n  {got['solves']} solves, carried {len(got['carried'])}, goal reaches {len(goal_reach)} but its language"
+        # A node that wants the call signed: the open goal says so, and not that it was unsolved.
+        signed = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "summary.json"),
+                                   "--signed-only"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        signed_url = signed.stdout.readline().strip()
+        out, _ = tactic(holes, "cronch.pull=true", "cronch.quick=false", f"cronch.node={signed_url}",
+                        f"cronch.answers={t / 'signed-answers'}")
+        stop(signed)
+        yield "why a goal is open", (
+            OPEN.findall(out) == [goal] and f"{signed_url} answered `signed/v1:required`: it has no proof" in out
+        ), out
         out, _ = tactic(holes, f"cronch.answers={kept}")
         yield "offline", CLOSED.findall(out) == [(goal, construction)], out
         proof = (t / "Proof.lean")
