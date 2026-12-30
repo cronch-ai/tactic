@@ -100,6 +100,25 @@ name a goal, so it acts as with `cronch.name` off, and `lake build` prints:
 cronch: goal closed by `grind`, not named (`cronch-lean4-translate` is not installed)
 ```
 
+Lake rebuilds a file when its source or its imports change, not when a new answer lands in
+`.cronch/answers/`: without more, the next `lake build` replays the old "open goal". To make the
+answers a build input, add to `lakefile.toml`, naming your own library:
+
+```toml
+[[input_dir]]
+name = "cronch-answers"
+path = ".cronch/answers"
+
+[[lean_lib]]
+name = "MyLib"
+needs = ["cronch-answers"]
+```
+
+and make the directory, which Lake needs to exist: `mkdir -p .cronch/answers && touch
+.cronch/answers/.keep`. Then adding, changing or removing any answer rebuilds every file of
+`MyLib` on the next `lake build`, and a build with no change still replays. If you set
+`cronch.answers`, use the same path here.
+
 The tactic has its own version. Each release has a `release.json` asset that says which protocol
 release it speaks, the one `protocol-release` pins, with each protocol asset's SHA-256:
 

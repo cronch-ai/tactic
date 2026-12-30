@@ -35,6 +35,9 @@ naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 Fresh: the README's setup and example, in an empty folder with only the Lake dependency and none
 of the protocol's tools, builds, `grind` closing the goal unnamed.
 
+Rebuilt: with the README's `[[input_dir]]` setup, a plain `lake build` closes a goal it built open
+once its answer is kept, replays when nothing changed, and opens it again when the answer goes.
+
 python3 scripts/test.py  (after `lake build` and `cargo build --release` in helper/; it takes
 `leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
 """
@@ -349,6 +352,45 @@ def fresh():
             in out.stdout), out.stdout + out.stderr
 
 
+REBUILT = "import Cronch\n\ntheorem comm (n m : Nat) : n + m = m + n := by cronch\n"
+
+
+def rebuilt():
+    """With the README's `[[input_dir]]` setup, a plain `lake build` sees a new answer: the file
+    built with its goal open is rebuilt and closed by the answer, a build with no change replays,
+    and removing the answer opens the goal again."""
+    readme = (root / "README.md").read_text()
+    inputs = re.search(r"```toml\n(\[\[input_dir\]\].*?)```", readme, re.S).group(1)
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "lakefile.toml").write_text(
+            f'name = "rebuilt"\ndefaultTargets = ["MyLib"]\n\n[[require]]\nname = "cronch"\n'
+            f'path = "{root}"\n\n{inputs}')
+        shutil.copy(root / "lean-toolchain", t)
+        (t / ".cronch/answers").mkdir(parents=True)
+        (t / ".cronch/answers/.keep").touch()
+        (t / "MyLib.lean").write_text(
+            REBUILT.replace("import Cronch\n", "import Cronch\nset_option cronch.quick false\n"))
+        (t / "Keep.lean").write_text(REBUILT)
+
+        def build():
+            out = subprocess.run(["lake", "build"], capture_output=True, text=True, cwd=t)
+            return out.stdout + out.stderr
+
+        out = build()
+        opened = OPEN.findall(out)
+        yield "with no answer the goal is open", len(opened) == 1, out
+        kept = subprocess.run(["lake", "env", "lean", "Keep.lean"], capture_output=True, text=True, cwd=t).stdout
+        yield "grind's answer is kept", [g for g, _ in CLOSED.findall(kept)] == opened, kept
+        out = build()
+        yield "the next lake build closes the goal with it", [g for g, _ in CLOSED.findall(out)] == opened, out
+        out = build()
+        yield "a build with no change replays", "Replayed MyLib" in out and CLOSED.findall(out), out
+        shutil.rmtree(t / ".cronch/answers" / opened[0])
+        out = build()
+        yield "removing the answer opens the goal again", OPEN.findall(out) == opened, out
+
+
 def heartbeats():
     """`cronch`'s own work isn't counted against the declaration's `maxHeartbeats`."""
     with tempfile.TemporaryDirectory() as t:
@@ -369,7 +411,7 @@ def main():
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
     for part, checks in [("answers", answers), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
-                         ("kept", kept), ("heartbeats", heartbeats), ("fresh", fresh)]:
+                         ("kept", kept), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
