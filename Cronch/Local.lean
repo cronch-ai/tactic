@@ -11,8 +11,8 @@ open Lean Meta
 namespace Cronch
 
 /-- The names learned by reading the answer's `a` beside the file's `b`, and then every constant
-that taught beside its own: a definition's type and value, anything else's type. None if any
-differs. -/
+that taught beside its own: a definition's type and value, an inductive's type and constructors
+(`Monoid` and `MulOneClass` have the same type), anything else's type. None if any differs. -/
 partial def matchAll (env : Environment) (exported : LeanExport.ExportedEnv)
     (names : Std.HashMap Name Name) (a b : Expr) : Option (Std.HashMap Name Name) := do
   let mut m ← matchNames env exported names {} a b
@@ -33,19 +33,37 @@ partial def matchAll (env : Environment) (exported : LeanExport.ExportedEnv)
     -- Composition writes a proof cited by value as a definition: its statement is enough.
     | .defnInfo _, .thmInfo _ => pure ()
     | .defnInfo _, _ | _, .defnInfo _ => none
+    | .inductInfo v, .inductInfo w =>
+      if v.ctors.length != w.ctors.length then none
+      for (k, l) in v.ctors.zip w.ctors do
+        match knownName env names m k with
+        | some l' => if l' != l then none
+        | none => m := m.insert k l
+    | .inductInfo _, _ | _, .inductInfo _ => none
     | _, _ => pure ()
     todo := (m.toList.filter fun (k, _) => !before.contains k) ++ todo
   return m
 
+/-- What a statement and its translation share, read without walking it: how many hypotheses it
+has, and how many arguments its conclusion's head takes. -/
+def outline : Expr → (hypotheses : Nat := 0) → Nat × Nat
+  | .forallE _ _ b _, k => outline b (k + 1)
+  | .mdata _ b, k => outline b k
+  | e, k => (k, e.getAppNumArgs)
+
 /-- For each of `goals`, axioms of `exported`, a theorem of the file with its statement, if there
-is one that doesn't rest on `sorry`. One walk of the file's theorems. -/
+is one that doesn't rest on `sorry`. One walk of the file's theorems: on Mathlib that is half a
+million, so each is compared only with the goals of its outline. -/
 def findLocal (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
     (goals : Array Name) : CoreM (Std.HashMap Name Name) := do
   let env ← getEnv
   let goals := goals.filterMap fun g => exported.constMap[g]?.map fun c => (g, c)
+  let mut outlined : Std.HashMap (Nat × Nat) (Array (Name × ConstantInfo)) := {}
+  for (g, c) in goals do
+    outlined := outlined.alter (outline c.type) fun at? => some ((at?.getD #[]).push (g, c))
   let candidates := env.constants.fold (init := (#[] : Array (Name × Name))) fun out n d =>
     match d with
-    | .thmInfo v => goals.foldl (init := out) fun out (g, c) =>
+    | .thmInfo v => (outlined.getD (outline v.type) #[]).foldl (init := out) fun out (g, c) =>
       if c.levelParams.length == v.levelParams.length &&
           (matchAll env exported names c.type v.type).isSome then out.push (g, n) else out
     | _ => out

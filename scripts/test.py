@@ -13,11 +13,14 @@ answer with one byte changed, fails the build; and the build of a file whose pro
 the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked of a
 node that holds tests/store/TwoMulSelf.lean's proof and none of the library's, it closes
 tests/Local.lean's goal, each library lemma the proof cites being the file's own; without the
-proof of a lemma neither has, the goal stays open and the warning states that lemma. Asked about
+proof of a lemma neither has, the goal stays open and the warning states that lemma. Of two
+theorems that differ only in which of two structures of one type they are about
+(tests/match/Alike.lean), each is found for its own statement. Asked about
 tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal and `double`, the
 one object it links that the node's language doesn't reach. A node that holds only its language
 answers that `solve` `missing`; the tactic sends it once more, with everything the goal reaches
-but the language.
+but the language. A node that takes only small messages is sent the goal without what it links,
+and answers it.
 
 Quick tactics: with no node and no answer, `grind` closes tests/Quick.lean's first goal; the
 answer it keeps is the construction that translating the same proof, written by hand as a
@@ -219,6 +222,16 @@ def answers():
         yield "why a goal is open", (
             OPEN.findall(out) == [goal] and f"{signed_url} answered `signed/v1:required`: it has no proof" in out
         ), out
+        # A node whose descriptor takes less than the goal's definitions: asked without them.
+        small = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "summary.json"),
+                                  "--small"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        small_url = small.stdout.readline().strip()
+        out, _ = tactic(holes, "cronch.pull=true", "cronch.quick=false", f"cronch.node={small_url}",
+                        f"cronch.answers={t / 'small-answers'}")
+        got = stop(small)
+        yield "a node that takes only small messages", (
+            CLOSED.findall(out) == [(goal, construction)] and got["carried"] == []
+        ), f"{out}\n  carried {len(got['carried'])}"
         # A node that holds `omega`'s proof and none of the library's: the lemmas it cites are the
         # file's own, found by their statements, so two `solve`s do where every lemma's proof is 600.
         (t / "self").mkdir()
@@ -240,6 +253,10 @@ def answers():
         ), f"{out}\n  {solves} solves, {fetches} fetches"
         out, _ = tactic(local, "cronch.quick=false", f"cronch.answers={t / 'local-answers'}")
         yield "library lemmas, offline", CLOSED.findall(out) == closed and "sorryAx" not in out, out
+        out, ok = tactic(root / "tests/match/Alike.lean")
+        yield "structures of one type", (
+            ok and "small: some (small_one)" in out and "big: some (big_one)" in out
+        ), out
         # The same node without the proof of `omega`'s own helper, which no library has: the goal stays
         # open, and the warning says what is still to prove (a goal keeps no variable names).
         (t / "part.json").write_text(json.dumps({"refs": {"two_mul_self": own_refs["two_mul_self"]}}))

@@ -43,7 +43,9 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
   let answers := System.FilePath.mk (cronch.answers.get o)
   let quick : TacticM (Option (Expr × TSyntax `tactic)) :=
     if cronch.quick.get o then quickProof spec hints else pure none
-  let close (value : Expr) (what : MessageData) : TacticM Unit := do
+  -- A `maxHeartbeats` of its own, as is `addAnswer`'s: on Mathlib, finding an answer's lemmas in the
+  -- file can use up the first.
+  let close (value : Expr) (what : MessageData) : TacticM Unit := withCurrHeartbeats do
     unless ← isDefEq (← inferType value) (← goal.getType) do
       throwError "cronch: {what} proves{indentExpr (← inferType value)}\nnot the goal"
     goal.assign value
@@ -85,7 +87,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
       logWarning m!"cronch: open goal {cid}\n{goalPage cid}{why}"
       goal.admit
       return
-    let (proof, c) ← addAnswer dir objects summary
+    let (proof, c) ← withCurrHeartbeats (addAnswer dir objects summary)
     close (.const proof (us.map mkLevelParam)) m!"{dir}"
     logInfo m!"cronch: goal {cid} closed by {c}{found}, checked by Lean's kernel\n{goalPage cid}"
   replaceMainGoal []

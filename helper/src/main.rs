@@ -10,7 +10,9 @@
 //! file, say `double`, that is the definition, so the node can read the goal, keep it and give it
 //! a page, though no node has read the file. If the node answers `missing`, listing objects it
 //! lacks, the `solve` is sent once more, carrying those objects and every local object they reach
-//! too (protocol `docs/2026-12-23-missing-objects.md`). If the node answers with a construction, the goals
+//! too (protocol `docs/2026-12-23-missing-objects.md`). A `solve` larger than the node's descriptor
+//! says it takes (protocol `http.md`, Section 3.1) carries nothing instead: a goal about the real
+//! numbers links 4 MB of definitions, and a node that has its answer needs none of them. If the node answers with a construction, the goals
 //! that construction cites are solved the same way, and so on. An answer may carry the objects its
 //! construction reaches (protocol `core.md`, Section 6.1), and every object they reach that neither
 //! an answer carried nor `<objects dir>` has is fetched by its CID. Then `<answer dir>` is written, all at once:
@@ -45,7 +47,7 @@ fn main() {
                 fetched: BTreeMap::new(),
                 answered: BTreeSet::new(),
                 pairs: Vec::new(),
-                languages: None,
+                descriptor: None,
                 cited: cmd == "answer",
             };
             match asker.answer(&goal) {
@@ -74,8 +76,9 @@ struct Asker {
     answered: BTreeSet<Hash>,
     /// `(construction, goal)`, cited goals first.
     pairs: Vec<(Hash, Hash)>,
-    /// The languages in the node's descriptor, once read: none if it has no descriptor.
-    languages: Option<BTreeSet<Hash>>,
+    /// The languages in the node's descriptor and the largest message it takes, once read: none
+    /// and any if it has no descriptor.
+    descriptor: Option<(BTreeSet<Hash>, u64)>,
     /// Whether to ask for the goals an answer cites too: `answer`, not `one`.
     cited: bool,
 }
@@ -91,14 +94,17 @@ impl Asker {
         let Object::Goal(g) = self.object(goal)? else {
             return Err(format!("{goal} isn't a goal"));
         };
-        let carried = self.carried(goal)?;
+        let mut carried = self.carried(goal)?;
+        if !self.takes(goal, &g, &carried)? {
+            carried.clear();
+        }
         let mut outcome = self.solve(goal, &g, carried.clone())?;
         if let Outcome::Failure(f) = &outcome {
             // A malformed `missing` is discarded, as `unsolved`.
             if let Some(Ok(lacks)) = f.lacks() {
                 match self.resend(&carried, &lacks)? {
-                    Some(more) => outcome = self.solve(goal, &g, more)?,
-                    None => return Ok(Some(Reason::Missing)),
+                    Some(more) if self.takes(goal, &g, &more)? => outcome = self.solve(goal, &g, more)?,
+                    _ => return Ok(Some(Reason::Missing)),
                 }
             }
         }
@@ -126,8 +132,14 @@ impl Asker {
 
     /// The node's answer to a `solve` of `goal` carrying `objects`.
     fn solve(&mut self, h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Outcome, String> {
-        let solve = Solve::carrying(goal.clone(), objects).map_err(|e| format!("{h}: {e:?}"))?;
-        self.call(Call::Solve(solve))
+        self.call(solve_call(h, goal, objects)?)
+    }
+
+    /// Whether the node takes a message as large as a `solve` of `goal` carrying `objects`.
+    fn takes(&mut self, h: &Hash, goal: &Goal, objects: &[Object]) -> Result<bool, String> {
+        let call = solve_call(h, goal, objects.to_vec())?;
+        let size = Envelope::new(vec![0; NONCE], Payload::Call(call)).encode().len();
+        Ok(size as u64 <= self.descriptor().1)
     }
 
     /// What to carry when the node answered `missing` with `lacks`: `carried`, each listed object,
@@ -140,7 +152,7 @@ impl Asker {
         if lacks.iter().any(|h| sent.contains(h)) {
             return Ok(None);
         }
-        let languages = self.languages().clone();
+        let languages = self.descriptor().0.clone();
         let mut more = carried.to_vec();
         let mut todo: Vec<Hash> = lacks.iter().copied().collect();
         let mut seen = sent;
@@ -163,7 +175,7 @@ impl Asker {
     /// The objects in `local` that `goal` reaches, except `goal` and the objects a language of the
     /// node reaches. Empty if `goal` isn't local: then it came from the node.
     fn carried(&mut self, goal: &Hash) -> Result<Vec<Object>, String> {
-        let languages: Vec<Hash> = self.languages().iter().copied().collect();
+        let languages: Vec<Hash> = self.descriptor().0.iter().copied().collect();
         let known = self.local_reach(languages);
         let Some(g) = self.local(goal)? else { return Ok(Vec::new()) };
         let mut carried = Vec::new();
@@ -198,21 +210,22 @@ impl Asker {
         Object::decode(&bytes).map(Some).map_err(|e| format!("{h}: {e:?}"))
     }
 
-    /// The languages the node's descriptor lists, read once from `/.well-known/cronch` at the
-    /// node's origin. A node with no descriptor lists none, so the solve carries every object.
-    fn languages(&mut self) -> &BTreeSet<Hash> {
-        if self.languages.is_none() {
+    /// The languages the node's descriptor lists and the largest message it takes, read once from
+    /// `/.well-known/cronch` at the node's origin. A node with no descriptor lists no language, so
+    /// the solve carries every object.
+    fn descriptor(&mut self) -> &(BTreeSet<Hash>, u64) {
+        if self.descriptor.is_none() {
             let url = format!("{}{WELL_KNOWN}", origin(&self.node));
-            let languages = ureq::get(&url)
+            let descriptor = ureq::get(&url)
                 .call()
                 .ok()
                 .and_then(|mut r| r.body_mut().with_config().limit(1 << 20).read_to_vec().ok())
                 .and_then(|b| Descriptor::decode(&b).ok())
-                .map(|d| d.languages().clone())
-                .unwrap_or_default();
-            self.languages = Some(languages);
+                .map(|d| (d.languages().clone(), d.max_message_bytes()))
+                .unwrap_or((BTreeSet::new(), u64::MAX));
+            self.descriptor = Some(descriptor);
         }
-        self.languages.as_ref().expect("read above")
+        self.descriptor.as_ref().expect("read above")
     }
 
     /// Fetches every object `from` reaches that is neither local nor fetched yet.
@@ -252,7 +265,7 @@ impl Asker {
     /// The node's answer to `call`, sent unsigned. The objects it carries are kept in `fetched`,
     /// each under the CID of its bytes: `Envelope::decode` has refused any its result doesn't reach.
     fn call(&mut self, call: Call) -> Result<Outcome, String> {
-        let mut nonce = [0u8; 16];
+        let mut nonce = [0u8; NONCE];
         getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
         let request = Envelope::new(nonce.to_vec(), Payload::Call(call));
         let mut reply = ureq::post(&self.node)
@@ -276,6 +289,14 @@ impl Asker {
         }
         Ok(outcome)
     }
+}
+
+/// The size of a request's nonce.
+const NONCE: usize = 16;
+
+/// A `solve` of `goal`, whose hash is `h`, carrying `objects`.
+fn solve_call(h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Call, String> {
+    Solve::carrying(goal.clone(), objects).map(Call::Solve).map_err(|e| format!("{h}: {e:?}"))
 }
 
 /// `scheme://authority` of `url`.

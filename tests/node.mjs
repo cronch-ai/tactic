@@ -1,7 +1,7 @@
 // A node for scripts/test.py: the protocol's reference node (`cronch-protocol/node`, from the
 // release `protocol-release` pins), holding what translating a library made.
 //
-//   node tests/node.mjs <objects dir> <summary.json> [--languages-only | --signed-only]
+//   node tests/node.mjs <objects dir> <summary.json> [--languages-only | --signed-only | --small]
 //
 // It serves every object in <objects dir> to `fetch`, and answers `solve` of a theorem's goal in
 // the translator's summary with the theorem's construction, as a node answers from its store by
@@ -9,7 +9,8 @@
 // them does. With --languages-only it holds the languages and nothing else: a node that lists
 // lean4 but hasn't read Lean's own definitions, so it answers `missing` for a goal that links
 // them. With --signed-only it holds nothing it can send, and answers every `solve` that it wants
-// it signed (signed-v1.md, Section 7), as the platform's node does on a miss. It prints its URL, then serves until stdin closes, then prints the objects a `solve`
+// it signed (signed-v1.md, Section 7), as the platform's node does on a miss. With --small its descriptor lists no language and takes
+// messages of 16 KB at most, so a goal that carries its definitions is too large. It prints its URL, then serves until stdin closes, then prints the objects a `solve`
 // carried to it, as a JSON list of their CIDs, and the numbers of `solve`s it answered and of
 // `fetch`es, on one line: {"carried": [...], "solves": n, "fetches": n}.
 import fs from "node:fs";
@@ -31,6 +32,7 @@ for (const ref of Object.values(JSON.parse(fs.readFileSync(summaryFile, "utf8"))
 }
 let solves = 0;
 let fetches = 0;
+const most = only === "--small" ? 16 * 1024 : maxMessage;
 const languages = [...objects].filter(([, o]) => o.type === "language").map(([h]) => h);
 const node = {
   key: newKey(),
@@ -52,6 +54,7 @@ const server = http.createServer(async (request, response) => {
   const parts = [];
   for await (const part of request) parts.push(part);
   const bytes = new Uint8Array(Buffer.concat(parts));
+  if (bytes.length > most) return response.writeHead(413).end();
   if (cronch.decodeEnvelope(bytes).payload.type === "fetch") fetches += 1;
   const answered = await answer(node, bytes);
   if (answered.status !== 200) return response.writeHead(answered.status).end();
@@ -63,9 +66,9 @@ server.listen(0, "127.0.0.1", () => {
     endpoint: url,
     versions: [1n],
     extensions: implementedBy(node),
-    languages,
+    languages: only === "--small" ? [] : languages,
     keys: [node.key.public],
-    max_message_bytes: BigInt(maxMessage),
+    max_message_bytes: BigInt(most),
   });
   console.log(url);
 });
