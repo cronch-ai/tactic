@@ -109,14 +109,17 @@ partial def renameExpr (f : Name → Name) (e : Expr) : Expr :=
     | .proj s i x => some (.proj (f s) i (renameExpr f x))
     | _ => none
 
-/-- `e` with every binder named `x` and explicit, and no annotations (`@&`): translation keeps
-none of them. -/
-partial def eraseBinders (e : Expr) : Expr :=
+/-- `e` without annotations (`@&`). -/
+partial def dropAnnotations (e : Expr) : Expr :=
   e.replace fun
-    | .forallE _ t b _ => some (.forallE `x (eraseBinders t) (eraseBinders b) .default)
-    | .lam _ t b _ => some (.lam `x (eraseBinders t) (eraseBinders b) .default)
-    | .mdata _ b => some (eraseBinders b)
+    | .mdata _ b => some (dropAnnotations b)
     | _ => none
+
+/-- Whether `a` and `b` are one expression up to binder names, binder kinds and annotations:
+translation keeps none of them. Lean's `==` ignores the first two. -/
+def sameButBinders (a b : Expr) : Bool :=
+  let annotated (e : Expr) : Bool := (e.find? (·.isMData)).isSome
+  a == b || ((annotated a || annotated b) && dropAnnotations a == dropAnnotations b)
 
 /-- Whether the file's `a` and `b` are one constant under two names: definitions with the same
 type and value, such as the `_autoParam`s of two fields whose default tactic is the same, which
@@ -127,9 +130,9 @@ def twins (env : Environment) (a b : Name) : Bool :=
   a == b || match env.find? a, env.find? b with
     | some (.defnInfo v), some (.defnInfo w) =>
       v.levelParams.length == w.levelParams.length &&
-        eraseBinders v.type == eraseBinders w.type && eraseBinders v.value == eraseBinders w.value
+        sameButBinders v.type w.type && sameButBinders v.value w.value
     | some (.thmInfo v), some (.thmInfo w) =>
-      v.levelParams.length == w.levelParams.length && eraseBinders v.type == eraseBinders w.type
+      v.levelParams.length == w.levelParams.length && sameButBinders v.type w.type
     | _, _ => false
 
 /-- `a == b`, where a constant matches its twin (`twins`) and a universe level an equal one

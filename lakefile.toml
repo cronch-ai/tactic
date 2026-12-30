@@ -4,3 +4,7 @@ defaultTargets = ["Cronch"]
 
 [[lean_lib]]
 name = "Cronch"
+# Run as native code, not interpreted: finding an answer's lemmas reads every theorem the file
+# imports, half a million with Mathlib.
+precompileModules = true
+moreLinkArgs = ["-lLeanExport"]
