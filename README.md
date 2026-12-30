@@ -52,7 +52,8 @@ flowchart LR
   node answers `missing`, it sends the `solve` once more with the objects listed and everything
   they reach. Then it
   answers the lemmas that answer cites the same way, and fetches every object your machine lacks.
-  It writes them to `.cronch/answers/<goal>/`. `set_option cronch.ask false` keeps the goal from
+  It writes them to `.cronch/answers/<goal>/`. If it has no answer, the open goal's
+  warning gives the node's reason. `set_option cronch.ask false` keeps the goal from
   ever leaving your machine.
 - **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega` and
   `decide`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
@@ -88,7 +89,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.9.2"
+rev = "v0.9.3"
 ```
 
 That is all the example above needs. With none of the protocol's tools installed, `cronch` can't

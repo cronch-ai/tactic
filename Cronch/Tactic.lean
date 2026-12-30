@@ -66,10 +66,12 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     return
   withGoal spec us fun cid summary objects => do
     let dir := answers / cid
-    let mut answered ←
-      if ← dir.pathExists then pure true
-      else if ← mayAsk then ask cid objects dir
-      else pure false
+    let mut answered ← dir.pathExists
+    let mut why := ""
+    if !answered && (← mayAsk) then
+      let said ← ask cid objects dir
+      answered := said.isNone
+      why := said.getD ""
     let mut found := m!""
     if !answered then
       if let some (proof, tac) ← quick then
@@ -81,7 +83,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
         answered := true
         found := m!", found by `{← oneLine tac}`"
     unless answered do
-      logWarning m!"cronch: open goal {cid}\n{goalPage cid}"
+      logWarning m!"cronch: open goal {cid}\n{goalPage cid}{why}"
       goal.admit
       return
     let (proof, c) ← addAnswer dir objects summary

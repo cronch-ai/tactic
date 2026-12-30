@@ -1,21 +1,22 @@
 // A node for scripts/test.py: the protocol's reference node (`cronch-protocol/node`, from the
 // release `protocol-release` pins), holding what translating a library made.
 //
-//   node tests/node.mjs <objects dir> <summary.json> [--languages-only]
+//   node tests/node.mjs <objects dir> <summary.json> [--languages-only | --signed-only]
 //
 // It serves every object in <objects dir> to `fetch`, and answers `solve` of a theorem's goal in
 // the translator's summary with the theorem's construction, as a node answers from its store by
 // identity. Its descriptor lists the languages in <objects dir>, as a node that answers goals in
 // them does. With --languages-only it holds the languages and nothing else: a node that lists
 // lean4 but hasn't read Lean's own definitions, so it answers `missing` for a goal that links
-// them. It prints its URL, then serves until stdin closes, then prints the objects a `solve`
+// them. With --signed-only it holds nothing it can send, and answers every `solve` that it wants
+// it signed (signed-v1.md, Section 7), as the platform's node does on a miss. It prints its URL, then serves until stdin closes, then prints the objects a `solve`
 // carried to it, as a JSON list of their CIDs, and the number of `solve`s it answered, on one
 // line: {"carried": [...], "solves": n}.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import * as cronch from "cronch-protocol";
-import { answer, implementedBy, maxMessage, newKey, wellKnown } from "cronch-protocol/node";
+import { answer, implementedBy, maxMessage, newKey, signatureRequired, wellKnown } from "cronch-protocol/node";
 
 const [dir, summaryFile, only] = process.argv.slice(2);
 const objects = new Map();
@@ -34,6 +35,7 @@ const node = {
   objects,
   solve: (goal) => {
     solves += 1;
+    if (only === "--signed-only") return signatureRequired;
     return constructions.get(cronch.contentHash({ ...goal, type: "goal" }));
   },
 };

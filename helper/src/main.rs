@@ -18,12 +18,12 @@
 //!   the goals that cite it, `<goal>`'s line last (the pairs file of `cronch-compose`);
 //! - one file per object fetched, named by its CID.
 //!
-//! It prints `answered <construction>`, or `unsolved` and writes nothing if the node has no
-//! answer for `<goal>` or for a goal its answer cites. Nothing here is trusted: the tactic checks
+//! It prints `answered <construction>`, or, if the node has no answer for `<goal>` or for a goal its
+//! answer cites, the node's reason, such as `unsolved` or `signed/v1:required`, and writes nothing. Nothing here is trusted: the tactic checks
 //! the answer with Lean's kernel before it uses it.
 
 use cronch_protocol::http::{Descriptor, WELL_KNOWN};
-use cronch_protocol::{accept, Call, Envelope, Goal, Hash, Object, Outcome, Payload, Solve};
+use cronch_protocol::{accept, Call, Envelope, Goal, Hash, Object, Outcome, Payload, Reason, Solve};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -44,11 +44,11 @@ fn main() {
                 languages: None,
             };
             match asker.answer(&goal) {
-                Ok(true) => {
+                Ok(None) => {
                     write(&asker, Path::new(answer));
                     println!("answered {}", asker.pairs.last().expect("an answer").0);
                 }
-                Ok(false) => println!("unsolved"),
+                Ok(Some(why)) => println!("{}", why.as_str()),
                 Err(why) => fail(&why),
             }
         }
@@ -74,11 +74,12 @@ struct Asker {
 }
 
 impl Asker {
-    /// Whether `goal` and every goal its answer cites, recursively, have answers. A goal that
-    /// cites itself, directly or not, ends here too; the kernel then refuses the answer.
-    fn answer(&mut self, goal: &Hash) -> Result<bool, String> {
+    /// None if `goal` and every goal its answer cites, recursively, have answers, or else the
+    /// node's reason for the first that has none. A goal that cites itself, directly or not, ends
+    /// here too; the kernel then refuses the answer.
+    fn answer(&mut self, goal: &Hash) -> Result<Option<Reason>, String> {
         if !self.answered.insert(*goal) {
-            return Ok(true);
+            return Ok(None);
         }
         let Object::Goal(g) = self.object(goal)? else {
             return Err(format!("{goal} isn't a goal"));
@@ -90,28 +91,29 @@ impl Asker {
             if let Some(Ok(lacks)) = f.lacks() {
                 match self.resend(&carried, &lacks)? {
                     Some(more) => outcome = self.solve(goal, &g, more)?,
-                    None => return Ok(false),
+                    None => return Ok(Some(Reason::Missing)),
                 }
             }
         }
         let construction = match outcome {
             Outcome::Object(o @ Object::Construction(_)) => o,
             Outcome::Object(_) => return Err(format!("the node answered {goal} with no construction")),
-            _ => return Ok(false),
+            Outcome::Failure(f) => return Ok(Some(f.reason)),
+            _ => return Ok(Some(Reason::Unsolved)),
         };
         let bytes = construction.encode();
         let c = Hash::of(&bytes);
         self.fetched.insert(c, bytes);
         for link in construction.links() {
             if let Object::Goal(_) = self.object(&link)? {
-                if !self.answer(&link)? {
-                    return Ok(false);
+                if let Some(why) = self.answer(&link)? {
+                    return Ok(Some(why));
                 }
             }
         }
         self.reach(&construction)?;
         self.pairs.push((c, *goal));
-        Ok(true)
+        Ok(None)
     }
 
     /// The node's answer to a `solve` of `goal` carrying `objects`.

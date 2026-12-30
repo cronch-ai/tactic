@@ -47,8 +47,9 @@ def mayAsk : CoreM Bool := do
   return cronch.ask.get o && (cronch.pull.get o || Elab.inServer.get o)
 
 /-- Asks the node for `goal`'s answer, written to `dir` if it has one; `objects` are the goal's
-own, which the helper doesn't fetch or write. Whether there's an answer now. -/
-def ask (goal : String) (objects dir : System.FilePath) : CoreM Bool := do
+own, which the helper doesn't fetch or write. None if there's an answer now, or else why not, for
+the goal's warning. -/
+def ask (goal : String) (objects dir : System.FilePath) : CoreM (Option String) := do
   let o ← getOptions
   let node := cronch.node.get o
   if let some parent := dir.parent then IO.FS.createDirAll parent
@@ -57,8 +58,14 @@ def ask (goal : String) (objects dir : System.FilePath) : CoreM Bool := do
     args := #["answer", node, goal, objects.toString, dir.toString] }
   if out.exitCode != 0 then
     logWarning m!"cronch: couldn't ask {node}: {out.stderr}"
-    return false
-  return out.stdout.startsWith "answered "
+    return some ""
+  if out.stdout.startsWith "answered " then return none
+  let reason := out.stdout.trimAscii.toString
+  let said := s!"\n{node} answered `{reason}`"
+  -- signed/v1, Section 7: the node wants a signed call, and the helper's are unsigned.
+  if reason == "signed/v1:required" then
+    return some s!"{said}: it has no proof to send, and searches for one only when a call is signed"
+  return some said
 
 /-- The constants of the goal's translation, by the names composition gives them (protocol
 `cronch-compose`, `member_suffix`): a definition `<h>`; an opaque, an axiom, or a member of an
