@@ -18,6 +18,9 @@
 //!   the goals that cite it, `<goal>`'s line last (the pairs file of `cronch-compose`);
 //! - one file per object fetched, named by its CID.
 //!
+//! `cronch one`, with the same arguments, asks for `<goal>` alone: `pairs` has its line only, and
+//! the goals its answer cites are the tactic's to find (`Cronch/Local.lean`).
+//!
 //! It prints `answered <construction>`, or, if the node has no answer for `<goal>` or for a goal its
 //! answer cites, the node's reason, such as `unsolved` or `signed/v1:required`, and writes nothing. Nothing here is trusted: the tactic checks
 //! the answer with Lean's kernel before it uses it.
@@ -33,7 +36,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [v] if v == "--version" => println!("cronch {}", env!("CARGO_PKG_VERSION")),
-        [cmd, node, goal, objects, answer] if cmd == "answer" => {
+        [cmd, node, goal, objects, answer] if cmd == "answer" || cmd == "one" => {
             let goal = Hash::from_str(goal).unwrap_or_else(|_| fail(&format!("{goal} isn't a CID")));
             let mut asker = Asker {
                 node: node.clone(),
@@ -42,6 +45,7 @@ fn main() {
                 answered: BTreeSet::new(),
                 pairs: Vec::new(),
                 languages: None,
+                cited: cmd == "answer",
             };
             match asker.answer(&goal) {
                 Ok(None) => {
@@ -71,6 +75,8 @@ struct Asker {
     pairs: Vec<(Hash, Hash)>,
     /// The languages in the node's descriptor, once read: none if it has no descriptor.
     languages: Option<BTreeSet<Hash>>,
+    /// Whether to ask for the goals an answer cites too: `answer`, not `one`.
+    cited: bool,
 }
 
 impl Asker {
@@ -104,7 +110,8 @@ impl Asker {
         let bytes = construction.encode();
         let c = Hash::of(&bytes);
         self.fetched.insert(c, bytes);
-        for link in construction.links() {
+        let links = if self.cited { construction.links() } else { Vec::new().into_iter().collect() };
+        for link in links {
             if let Object::Goal(_) = self.object(&link)? {
                 if let Some(why) = self.answer(&link)? {
                     return Ok(Some(why));

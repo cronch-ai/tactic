@@ -10,7 +10,9 @@ tests/Holes.lean's goal is `two_mul_step`'s. Asked, the tactic closes the goal w
 kept; asked about tests/Binders.lean's goals, it closes those the node holds (`k * 1 = k` is
 `Nat.mul_one`'s goal, which `two_mul_step` uses) and leaves the others open; another goal's answer, or an
 answer with one byte changed, fails the build; and the build of a file whose proof uses
-the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked about
+the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked of a
+node that holds tests/store/TwoMulSelf.lean's proof and none of the library's, it closes
+tests/Local.lean's goal, each library lemma the proof cites being the file's own. Asked about
 tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal and `double`, the
 one object it links that the node's language doesn't reach. A node that holds only its language
 answers that `solve` `missing`; the tactic sends it once more, with everything the goal reaches
@@ -213,6 +215,25 @@ def answers():
         yield "why a goal is open", (
             OPEN.findall(out) == [goal] and f"{signed_url} answered `signed/v1:required`: it has no proof" in out
         ), out
+        # A node that holds `omega`'s proof and none of the library's: the lemmas it cites are the
+        # file's own, found by their statements, so two `solve`s do where every lemma's proof is 600.
+        (t / "self").mkdir()
+        own = translate(root / "tests/store/TwoMulSelf.lean", ["two_mul_self"], t / "self")
+        own_refs = {n: r for n, r in own["refs"].items() if n.startswith("two_mul_self") and r[0] == "value"}
+        (t / "self.json").write_text(json.dumps({"refs": own_refs}))
+        alone = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "self/out"), str(t / "self.json")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        alone_url = alone.stdout.readline().strip()
+        local = root / "tests/Local.lean"
+        out, _ = tactic(local, "cronch.pull=true", "cronch.quick=false", f"cronch.node={alone_url}",
+                        f"cronch.answers={t / 'local-answers'}")
+        solves = stop(alone)["solves"]
+        closed = [(own_refs["two_mul_self"][2], own_refs["two_mul_self"][1])]
+        yield "library lemmas are the file's own", (
+            CLOSED.findall(out) == closed and "sorryAx" not in out and solves == len(own_refs) == 2
+        ), f"{out}\n  {solves} solves"
+        out, _ = tactic(local, "cronch.quick=false", f"cronch.answers={t / 'local-answers'}")
+        yield "library lemmas, offline", CLOSED.findall(out) == closed and "sorryAx" not in out, out
         out, _ = tactic(holes, f"cronch.answers={kept}")
         yield "offline", CLOSED.findall(out) == [(goal, construction)], out
         proof = (t / "Proof.lean")
@@ -226,9 +247,8 @@ def answers():
         # Another goal's construction, given as this goal's answer.
         other = t / "other"
         shutil.copytree(kept, other)
-        pairs = (other / goal / "pairs").read_text().splitlines()
-        pairs[-1] = f"{pairs[-2].split()[0]} {goal}"
-        (other / goal / "pairs").write_text("\n".join(pairs) + "\n")
+        shutil.copytree(t / "store/out", other / goal, dirs_exist_ok=True)
+        (other / goal / "pairs").write_text(f"{summary['refs']['Nat.mul_one'][1]} {goal}\n")
         out, ok = tactic(holes, f"cronch.answers={other}")
         yield "another goal's answer", not ok and not CLOSED.findall(out), out
         changed = next(p for p in sorted((kept / goal).iterdir()) if p.name != "pairs")
