@@ -11,12 +11,13 @@
 //! a page, though no node has read the file. If the node answers `missing`, listing objects it
 //! lacks, the `solve` is sent once more, carrying those objects and every local object they reach
 //! too (protocol `docs/2026-12-23-missing-objects.md`). If the node answers with a construction, the goals
-//! that construction cites are solved the same way, and so on, and every object they reach that
-//! `<objects dir>` lacks is fetched by its CID. Then `<answer dir>` is written, all at once:
+//! that construction cites are solved the same way, and so on. An answer may carry the objects its
+//! construction reaches (protocol `core.md`, Section 6.1), and every object they reach that neither
+//! an answer carried nor `<objects dir>` has is fetched by its CID. Then `<answer dir>` is written, all at once:
 //!
 //! - `pairs`: one line `<construction> <goal>` per goal, a cited goal's line before the lines of
 //!   the goals that cite it, `<goal>`'s line last (the pairs file of `cronch-compose`);
-//! - one file per object fetched, named by its CID.
+//! - one file per object the node gave, named by its CID.
 //!
 //! `cronch one`, with the same arguments, asks for `<goal>` alone: `pairs` has its line only, and
 //! the goals its answer cites are the tactic's to find (`Cronch/Local.lean`).
@@ -67,7 +68,7 @@ struct Asker {
     node: String,
     /// The objects the tactic's translation wrote.
     local: PathBuf,
-    /// The objects fetched from the node, by CID.
+    /// The objects the node gave, carried by an answer or fetched, by CID.
     fetched: BTreeMap<Hash, Vec<u8>>,
     /// The goals already answered or being answered.
     answered: BTreeSet<Hash>,
@@ -124,7 +125,7 @@ impl Asker {
     }
 
     /// The node's answer to a `solve` of `goal` carrying `objects`.
-    fn solve(&self, h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Outcome, String> {
+    fn solve(&mut self, h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Outcome, String> {
         let solve = Solve::carrying(goal.clone(), objects).map_err(|e| format!("{h}: {e:?}"))?;
         self.call(Call::Solve(solve))
     }
@@ -248,8 +249,9 @@ impl Asker {
         Object::decode(&bytes).map_err(|e| format!("{h}: {e:?}"))
     }
 
-    /// The node's answer to `call`, sent unsigned.
-    fn call(&self, call: Call) -> Result<Outcome, String> {
+    /// The node's answer to `call`, sent unsigned. The objects it carries are kept in `fetched`,
+    /// each under the CID of its bytes: `Envelope::decode` has refused any its result doesn't reach.
+    fn call(&mut self, call: Call) -> Result<Outcome, String> {
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
         let request = Envelope::new(nonce.to_vec(), Payload::Call(call));
@@ -265,9 +267,14 @@ impl Asker {
         else {
             return Err(format!("{} answered with no response", self.node));
         };
-        accept(&request, &response)
+        let outcome = accept(&request, &response)
             .cloned()
-            .map_err(|m| format!("{} answered another call ({m:?})", self.node))
+            .map_err(|m| format!("{} answered another call ({m:?})", self.node))?;
+        for object in response.objects() {
+            let bytes = object.encode();
+            self.fetched.insert(Hash::of(&bytes), bytes);
+        }
+        Ok(outcome)
     }
 }
 
