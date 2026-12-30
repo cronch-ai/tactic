@@ -32,33 +32,24 @@ def builtins : List Name := [
   ``outParam, ``semiOutParam, ``optParam, ``autoParam, ``propext, ``Quot.sound, ``Classical.choice,
   ``Not, ``Ne, ``GT.gt, ``LT.lt, ``GE.ge, ``LE.le, ``False]
 
-/-- `∀ xs, T` for the goal `mvar`, where `xs` are the local variables `T` uses, with the ones
-their types use, in context order: the binders the translator closes a hole over. A `let` variable is closed over by its type,
-as the translator does. Fails on a goal that still has metavariables. Also gives `xs`, so that
-`spec` applied to them is the goal again. -/
-def closedSpec (mvar : MVarId) : MetaM (Array Expr × Expr) := mvar.withContext do
-  let t ← instantiateMVars (← mvar.getType)
-  if t.hasMVar then
-    throwError "cronch: the goal still has metavariables (or universes not yet named); \
-      state them, for example with `.\{u}`, so the goal is fixed:{indentExpr t}"
-  let lctx ← getLCtx
-  let decls := lctx.foldl (init := #[]) fun acc d =>
-    if d.isImplementationDetail then acc else acc.push d
-  let mut used : FVarIdSet := (collectFVars {} t).fvarSet
-  -- Close over the binders' types, innermost first, so each type's variables are seen.
-  for d in decls.reverse do
-    if used.contains d.fvarId then
-      let ty ← instantiateMVars d.type
-      for f in (collectFVars {} ty).fvarIds do
-        used := used.insert f
-  let xs := decls.filter (used.contains ·.fvarId)
-  let fvars := xs.map (mkFVar ·.fvarId)
-  let mut spec := t.abstract fvars
-  for i in (List.range xs.size).reverse do
-    let d := xs[i]!
-    let ty := (← instantiateMVars d.type).abstract (fvars.extract 0 i)
-    spec := .forallE d.userName ty spec d.binderInfo
-  return (fvars, spec)
+/-- The goal `mvar` with every hypothesis reverted into it, as `revert` does: a goal with no local
+variables, whose type `spec` states the whole local context, `∀ x, ∀ (h : P x), T`. A `let` stays a
+`let`, with its value. Keeping only the variables `T` uses would drop a hypothesis such as `h`,
+and could make a true goal false. `mvar` is assigned in terms of the new goal, so closing that
+closes `mvar`. Fails on a goal that still has metavariables. -/
+def closedGoal (mvar : MVarId) : MetaM (MVarId × Expr) := do
+  let fvars ← mvar.withContext do
+    let t ← instantiateMVars (← mvar.getType)
+    if t.hasMVar then
+      throwError "cronch: the goal still has metavariables (or universes not yet named); \
+        state them, for example with `.\{u}`, so the goal is fixed:{indentExpr t}"
+    return (← getLCtx).foldl (init := #[]) fun acc d =>
+      if d.isImplementationDetail then acc else acc.push d.fvarId
+  let (_, g) ← mvar.revert fvars (preserveOrder := true) (clearAuxDeclsInsteadOfRevert := true)
+  let spec ← instantiateMVars (← g.getType)
+  if spec.hasMVar || spec.hasFVar then
+    throwError "cronch: a hypothesis still has metavariables, or can't be reverted:{indentExpr spec}"
+  return (g, spec)
 
 /-- The universe parameters `spec` uses, in the order the declaration being elaborated declares
 them (user names first, in their order, then the rest sorted, as Lean orders them). -/
