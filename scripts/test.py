@@ -20,7 +20,8 @@ tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal an
 one object it links that the node's language doesn't reach. A node that holds only its language
 answers that `solve` `missing`; the tactic sends it once more, with everything the goal reaches
 but the language. A node that takes only small messages is sent the goal without what it links,
-and answers it.
+and answers it. A node that sends another goal's proof leaves the goal open, with a warning that
+says so, and nothing is kept.
 
 Quick tactics: with no node and no answer, `grind` closes tests/Quick.lean's first goal; the
 answer it keeps is the construction that translating the same proof, written by hand as a
@@ -232,6 +233,19 @@ def answers():
         yield "a node that takes only small messages", (
             CLOSED.findall(out) == [(goal, construction)] and got["carried"] == []
         ), f"{out}\n  carried {len(got['carried'])}"
+        # A node that answers with another goal's proof: not used, not kept, and no error.
+        (t / "wrong.json").write_text(json.dumps(
+            {"refs": {"two_mul_step": ["value", summary["refs"]["Nat.mul_one"][1], goal]}}))
+        wrong = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "wrong.json")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        wrong_url = wrong.stdout.readline().strip()
+        out, ok = tactic(holes, "cronch.pull=true", "cronch.quick=false", f"cronch.node={wrong_url}",
+                         f"cronch.answers={t / 'wrong-answers'}")
+        got = stop(wrong)
+        yield "a node's answer that can't be used", (
+            ok and got["solves"] == 1 and OPEN.findall(out) == [goal] and not CLOSED.findall(out)
+            and "the node's answer can't be used here" in out and not (t / "wrong-answers" / goal).exists()
+        ), out
         # A node that holds `omega`'s proof and none of the library's: the lemmas it cites are the
         # file's own, found by their statements, so two `solve`s do where every lemma's proof is 600.
         (t / "self").mkdir()

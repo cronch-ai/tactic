@@ -73,7 +73,8 @@ flowchart LR
 - **Checking** happens on every build: the protocol's `cronch-compose` turns each answer into Lean
   declarations, which are added to the file's environment, so Lean's kernel checks each. An
   answer that adds an axiom is refused, and one the kernel rejects (a changed byte, another goal's
-  answer) fails the build. The node is never trusted.
+  answer) fails the build. One a node has just sent is dropped instead, and the goal stays open
+  with a warning. The node is never trusted.
 
 A constant the answer uses is the file's own where the translation names it and its type is the
 file's constant's type, renamed. The others go under `<declaration>.cronch.<CID>`: translation
