@@ -1,4 +1,6 @@
-import Cronch.Answer
-import Cronch.Goal
-import Cronch.Quick
-import Cronch.Tactic
+module
+
+public import Cronch.Answer
+public import Cronch.Goal
+public import Cronch.Quick
+public import Cronch.Tactic

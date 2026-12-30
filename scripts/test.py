@@ -110,7 +110,10 @@ elab "revert_all" : tactic => liftMetaTactic fun g => do
 def translate(path, names, t):
     """The translator's summary of the file's theorems `names`, with `revert_all; sorry` for
     `cronch`, and the objects, in `t/out`."""
-    text = path.read_text().replace("import Cronch\n", REVERT_ALL)
+    text = path.read_text()
+    # A `module` file imports only modules, and runs only `meta` code at elaboration.
+    text = text.replace("public import Cronch\n", REVERT_ALL.replace("import Lean", "public meta import Lean"))
+    text = text.replace("import Cronch\n", REVERT_ALL)
     text = re.sub(r"\bcronch\b( \[[^\]]*\])?", "(revert_all; sorry)", text)
     (t / "Test.lean").write_text(text)
     run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
