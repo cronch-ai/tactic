@@ -3,8 +3,12 @@ The Cronch goal at a point of a proof: the goal that translating the same file w
 that point would make (protocol `spec/languages/lean4.md`, "Translation", the rule for
 `sorryAx`), and its CID.
 -/
-import Lean
-import LeanExport
+module
+
+public meta import Lean
+public meta import LeanExport.Basic
+
+public meta section
 
 open Lean Meta
 
@@ -58,6 +62,66 @@ def specLevelParams (spec : Expr) (declared : List Name) : List Name :=
   let first := declared.filter used.contains
   first ++ ((used.filter (!first.contains ·)).qsort Name.lt).toList
 
+/-- The declaration that adds `ci` to a kernel environment: with its whole mutual group for an
+inductive type, none for what adding another makes (constructors, recursors). -/
+def declOf (env : Kernel.Environment) (ci : ConstantInfo) : Option Declaration :=
+  match ci with
+  | .defnInfo v => some (.defnDecl v)
+  | .thmInfo v => some (.thmDecl v)
+  | .axiomInfo v => some (.axiomDecl v)
+  | .opaqueInfo v => some (.opaqueDecl v)
+  | .inductInfo v => some <| .inductDecl v.levelParams v.numParams (v.all.filterMap fun n =>
+      match env.find? n with
+      | some (.inductInfo i) =>
+        let ctors := i.ctors.filterMap fun c =>
+          (env.find? c).map fun c => ({ name := c.name, type := c.type } : Constructor)
+        some ({ name := n, type := i.type, ctors } : InductiveType)
+      | _ => none) v.isUnsafe
+  | _ => none
+
+/-- `k` with the constants `names` of `own`, each after the constants of `own` it uses. -/
+partial def addOwn (own : Kernel.Environment) (names : List Name) (k : Kernel.Environment) :
+    Except Kernel.Exception Kernel.Environment :=
+  names.foldlM (init := k) fun k n => do
+    if (k.find? n).isSome then return k
+    let some ci := own.find? n | return k
+    match ci with
+    | .ctorInfo v => return ← addOwn own [v.induct] k
+    | .recInfo v => return ← addOwn own v.all k
+    | _ => pure ()
+    let ctorTypes := match ci with
+      | .inductInfo v => v.all.flatMap fun i => match own.find? i with
+          | some (.inductInfo i) => i.ctors.flatMap fun c =>
+              (own.find? c).map (·.type.getUsedConstants.toList) |>.getD []
+          | _ => []
+      | _ => []
+    let k ← addOwn own ((ci.getUsedConstantsAsSet.toList ++ ctorTypes).filter (· != n)) k
+    if (k.find? n).isSome then return k
+    match declOf own ci with
+    | some d => k.addDeclWithoutChecking d
+    | none => return k
+
+/-- A `module` file's imports, with their private parts, loaded once. -/
+initialize privateImports : IO.Ref (Option Environment) ← IO.mkRef none
+
+/-- The file's environment as a fill sees it. A `module` file sees only what its imports export,
+so their theorems have no proofs there, and exporting the goal from it would write them as
+axioms: another goal. So its imports are loaded once more with their private parts, as a fill
+loads them, and the file's own declarations are added. -/
+def fillEnv (env : Environment) : IO Environment := do
+  unless env.header.isModule do return env
+  let base ← match ← privateImports.get with
+    | some e => pure e
+    | none =>
+      let e ← importModules env.imports {} (level := .private) (leakEnv := true)
+      privateImports.set (some e)
+      pure e
+  let env := env.setExporting false
+  let names := env.constants.map₂.foldl (fun ns n _ => n :: ns) []
+  match addOwn env.toKernelEnv names base.toKernelEnv with
+  | .ok k => return Environment.ofKernelEnv k
+  | .error _ => throw <| IO.userError "cronch: can't add this file's declarations to its imports"
+
 /-- The `lean4export` lines of a theorem named `aux` of type `spec` whose value is `value`, or
 `sorry`, with the built-ins and every constant they use. -/
 def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none) :
@@ -67,7 +131,7 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
     -- Not the file's own `sorry`, so not warned of.
     withOptions (warn.sorry.set · false) do
       addDecl <| .thmDecl { name := aux, levelParams := us, type := spec, value }
-    let env ← getEnv
+    let env ← fillEnv (← getEnv)
     -- Exporting all a Mathlib goal uses allocates a lot, which Lean counts as heartbeats; it isn't
     -- elaboration, so they are given back, or the next step of `cronch` runs out.
     let heartbeats ← IO.getNumHeartbeats

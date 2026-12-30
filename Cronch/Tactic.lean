@@ -4,10 +4,14 @@ if there is one, or with a proof a quick tactic finds, checked by Lean's kernel;
 its CID and page, and leaves the goal open as `sorry` does. Build steps 1 to 3 of platform
 `docs/2026-12-23-by-cronch.md`.
 -/
-import Cronch.Goal
-import Cronch.Answer
-import Cronch.Local
-import Cronch.Quick
+module
+
+public import Cronch.Goal
+public import Cronch.Answer
+public import Cronch.Local
+public import Cronch.Quick
+
+public meta section
 
 open Lean Elab Tactic Meta
 

@@ -2,9 +2,13 @@
 The goals an answer cites that the file already proves: found by their statements among the file's
 own theorems, imports included, so a node sends only the proofs the file lacks.
 -/
-import Lean
-import LeanExport.Parse
-import Cronch.Answer
+module
+
+public meta import Lean
+public meta import LeanExport.Parse
+public import Cronch.Answer
+
+public meta section
 
 open Lean Meta
 

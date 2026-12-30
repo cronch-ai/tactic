@@ -2,9 +2,13 @@
 The answer to a goal: asked of a node, kept in `.cronch/answers/<goal>`, and checked by Lean's
 kernel in the file's own environment before it closes anything.
 -/
-import Lean
-import LeanExport.Parse
-import Cronch.Goal
+module
+
+public meta import Lean
+public meta import LeanExport.Parse
+public import Cronch.Goal
+
+public meta section
 
 open Lean Meta
 

@@ -5,9 +5,13 @@ form keeps none of); then `grind` and `simp` again, unfolding the file's own def
 uses and any constants `cronch [...]` names. A proof one finds is kept as an answer, like a
 node's.
 -/
-import Lean
-import LeanExport.Parse
-import Cronch.Goal
+module
+
+public meta import Lean
+public meta import LeanExport.Parse
+public import Cronch.Goal
+
+public meta section
 
 open Lean Elab Tactic Meta
 
