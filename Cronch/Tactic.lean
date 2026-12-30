@@ -49,6 +49,11 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     unless ← isDefEq (← inferType value) (← goal.getType) do
       throwError "cronch: {what} proves{indentExpr (← inferType value)}\nnot the goal"
     goal.assign value
+  let useAnswer (cid : String) (objects : System.FilePath) (summary : Json)
+      (dir : System.FilePath) (found : MessageData) : TacticM Unit := do
+    let (proof, c) ← withCurrHeartbeats (addAnswer dir objects summary)
+    close (.const proof (us.map mkLevelParam)) m!"{dir}"
+    logInfo m!"cronch: goal {cid} closed by {c}{found}, checked by Lean's kernel\n{goalPage cid}"
   -- Naming the goal takes seconds on Mathlib (exporting and translating all it uses). With
   -- `cronch.name` off, it is named only to look it up.
   -- With no translator, a goal can't be named at all.
@@ -71,8 +76,18 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     let mut why := ""
     if !answered && (← mayAsk) then
       let said ← askOnly cid objects dir summary
-      answered := said.isNone
       why := said.getD ""
+      if said.isNone then
+        -- An answer just asked for that can't be used here is not kept, and the goal goes on as if
+        -- there were none: only an answer the file keeps fails the build.
+        let before ← saveState
+        try
+          useAnswer cid objects summary dir m!""
+          return
+        catch e =>
+          before.restore
+          IO.FS.removeDirAll dir
+          why := s!"\nthe node's answer can't be used here: {← e.toMessageData.toString}"
     let mut found := m!""
     if !answered then
       if let some (proof, tac) ← quick then
@@ -87,9 +102,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
       logWarning m!"cronch: open goal {cid}\n{goalPage cid}{why}"
       goal.admit
       return
-    let (proof, c) ← withCurrHeartbeats (addAnswer dir objects summary)
-    close (.const proof (us.map mkLevelParam)) m!"{dir}"
-    logInfo m!"cronch: goal {cid} closed by {c}{found}, checked by Lean's kernel\n{goalPage cid}"
+    useAnswer cid objects summary dir found
   replaceMainGoal []
 
 end Cronch
