@@ -55,6 +55,13 @@ def findLocal (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
     unless (← collectAxioms n).contains ``sorryAx do found := found.insert g n
   return found
 
+/-- `type`, a statement in the answer's names, as Lean prints it in the file's. -/
+def shown (names : Std.HashMap Name Name) (type : Expr) : CoreM String := do
+  let type := type.replace fun
+    | .const n us => names[n]?.map (.const · us)
+    | _ => none
+  return (← (ppExpr type).run').pretty
+
 /-- The node's answer to `goal`, written to `dir`: its own proof, and one of each goal that proof
 cites that no theorem of the file proves, and so on. A cited goal the file proves is a line
 `<goal> <theorem>` of `dir/local`. None if every goal has a proof, or else the reason of the first
@@ -71,6 +78,8 @@ def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
     let mut lines : List String := []
     let mut asked : List String := []
     let mut todo := [goal]
+    -- What each cited goal says, for the warning.
+    let mut says : Std.HashMap String String := {}
     while !todo.isEmpty do
       let g := todo.head!
       todo := todo.tail!
@@ -86,7 +95,7 @@ def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
         unless ← (all / e.fileName).pathExists do
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
       if let some why ← ask g all one "one" then
-        return some <| if g == goal then why else s!"{why}\nits answer cites {g}, which this file doesn't prove"
+        return some <| if g == goal then why else s!"{why}\nits answer cites a lemma this file doesn't prove: {says.getD g g}\n{goalPage g}"
       for e in ← one.readDir do
         if e.fileName != "pairs" then
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
@@ -112,7 +121,10 @@ def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
         | some n =>
           names := names.insert (Name.mkSimple c) n
           lines := s!"{c} {n}" :: lines
-        | none => todo := c :: todo
+        | none =>
+          todo := c :: todo
+          if let some d := exported.constMap[Name.mkSimple c]? then
+            says := says.insert c (← shown names d.type)
     let kept := tmp / "kept"
     IO.FS.createDirAll kept
     for e in ← all.readDir do
