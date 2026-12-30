@@ -6,6 +6,7 @@ its CID and page, and leaves the goal open as `sorry` does. Build steps 1 to 3 o
 -/
 import Cronch.Goal
 import Cronch.Answer
+import Cronch.Local
 import Cronch.Quick
 
 open Lean Elab Tactic Meta
@@ -70,7 +71,7 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     let mut answered ← dir.pathExists
     let mut why := ""
     if !answered && (← mayAsk) then
-      let said ← ask cid objects dir
+      let said ← askOnly cid objects dir summary
       answered := said.isNone
       why := said.getD ""
     let mut found := m!""

@@ -49,13 +49,14 @@ def mayAsk : CoreM Bool := do
 /-- Asks the node for `goal`'s answer, written to `dir` if it has one; `objects` are the goal's
 own, which the helper doesn't fetch or write. None if there's an answer now, or else why not, for
 the goal's warning. -/
-def ask (goal : String) (objects dir : System.FilePath) : CoreM (Option String) := do
+def ask (goal : String) (objects dir : System.FilePath) (mode := "answer") :
+    CoreM (Option String) := do
   let o ← getOptions
   let node := cronch.node.get o
   if let some parent := dir.parent then IO.FS.createDirAll parent
   let out ← IO.Process.output {
     cmd := cronch.helper.get o
-    args := #["answer", node, goal, objects.toString, dir.toString] }
+    args := #[mode, node, goal, objects.toString, dir.toString] }
   if out.exitCode != 0 then
     logWarning m!"cronch: couldn't ask {node}: {out.stderr}"
     return some ""
@@ -143,23 +144,22 @@ partial def sameUpToTwins (env : Environment) : Expr → Expr → Bool
   | .mdata _ a, b | a, .mdata _ b => sameUpToTwins env a b
   | a, b => a == b
 
-/-- The file's names of the answer's constants that `names` can't give, learned from how the
-constants it can give use them: translation merges same-shaped constants (`HAdd.hAdd` and
-`HMul.hMul` are one), so their names come from the file's type of a constant they appear in.
-`Nat.add_assoc`'s type, read beside the answer's, says which merged constant is `HAdd.hAdd`,
-whose type then says which is `HAdd`, and so on. The first name learned for a constant is kept.
-A wrong one makes the kernel reject the answer, never accept a wrong one. -/
-partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name) :
-    CoreM (Std.HashMap Name Name) := do
-  let env ← getEnv
-  let known (m : Std.HashMap Name Name) (n : Name) : Option Name :=
-    match names[n]? with
+/-- The file's name of the answer's constant `n`: given by `names`, learned in `m`, or its own. -/
+def knownName (env : Environment) (names m : Std.HashMap Name Name) (n : Name) : Option Name :=
+  match names[n]? with
+  | some f => some f
+  | none => match m[n]? with
     | some f => some f
-    | none => match m[n]? with
-      | some f => some f
-      | none => if env.contains n then some n else none
-  -- The names `a`, the answer's, says for `b`, the file's, or none if their shapes differ.
-  let rec go (m : Std.HashMap Name Name) : Expr → Expr → Option (Std.HashMap Name Name)
+    | none => if env.contains n then some n else none
+
+/-- The names `a`, the answer's, says for `b`, the file's, added to `m`, or none if their shapes
+differ. -/
+partial def matchNames (env : Environment) (exported : LeanExport.ExportedEnv)
+    (names m : Std.HashMap Name Name) : Expr → Expr → Option (Std.HashMap Name Name) :=
+  go m
+where
+  known := knownName env names
+  go (m : Std.HashMap Name Name) : Expr → Expr → Option (Std.HashMap Name Name)
     | .const x _, .const y _ => match known m x with
       | some f => if twins env f y then some m else none
       | none => if env.contains y && exported.constMap.contains x then some (m.insert x y)
@@ -173,6 +173,18 @@ partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap 
       if (known m s) != some r then none else go m a b
     | .mdata _ a, b | a, .mdata _ b => go m a b
     | a, b => if a == b || (a.isSort && b.isSort) then some m else none
+
+/-- The file's names of the answer's constants that `names` can't give, learned from how the
+constants it can give use them: translation merges same-shaped constants (`HAdd.hAdd` and
+`HMul.hMul` are one), so their names come from the file's type of a constant they appear in.
+`Nat.add_assoc`'s type, read beside the answer's, says which merged constant is `HAdd.hAdd`,
+whose type then says which is `HAdd`, and so on. The first name learned for a constant is kept.
+A wrong one makes the kernel reject the answer, never accept a wrong one. -/
+partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name) :
+    CoreM (Std.HashMap Name Name) := do
+  let env ← getEnv
+  let known := knownName env names
+  let go := matchNames env exported names
   -- Each constant whose file name is known, its type read beside the file's.
   let mut m : Std.HashMap Name Name := {}
   let mut todo := exported.constOrder.toList.filterMap fun n => (known {} n).map (n, ·)
@@ -184,6 +196,10 @@ partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap 
     seen := seen.insert x
     let (some a, some b) := (exported.constMap[x]?, env.find? y) | continue
     let some m' := go m a.type b.type | continue
+    -- What only a definition's value uses is learned there.
+    let m' := match a, b with
+      | .defnInfo v, .defnInfo w => (go m' v.value w.value).getD m'
+      | _, _ => m'
     -- An inductive's constructors, by their order.
     let ctors := match a, b with
       | .inductInfo v, .inductInfo w =>
@@ -212,7 +228,10 @@ def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
   let file (n : Name) : Option Name :=
     match names[n]? with
     | some m => some m
-    | none => if env.contains n then some n else none
+    | none => if env.contains n then some n else match exported.constMap[n]? with
+      -- A recursor is named after its inductive, whose name may be learned and not given.
+      | some (.recInfo _) => names[owner n]?.map (n.updatePrefix ·)
+      | _ => none
   let place (kept : NameSet) (n : Name) : Name :=
     if kept.contains (owner n) then (file n).getD (under ++ n) else under ++ n
   let mut kept : NameSet := {}
@@ -296,6 +315,11 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     match proves[(c, g)]? with
     | some n => names := names.insert (Name.mkSimple g) n
     | none => composed := composed.push (c, g)
+  -- The file's theorems `Cronch/Local.lean` found for goals the answer cites.
+  let found := dir / "local"
+  if ← found.pathExists then
+    for line in (← IO.FS.readFile found).splitOn "\n" do
+      if let [g, n] := line.splitOn " " then names := names.insert (Name.mkSimple g) n.toName
   let [c, g] := pairs.getLast!.splitOn " " | throwError "cronch: {dir}/pairs: {pairs.getLast!}"
   composed := composed.push (c, g)
   let skipped := names
@@ -305,7 +329,7 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     IO.FS.createDirAll all
     for d in [objects, dir] do
       for e in ← d.readDir do
-        if e.fileName != "pairs" && e.fileName != "refs" then
+        if !["pairs", "refs", "local"].contains e.fileName then
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
     IO.FS.writeFile (tmp / "pairs") <|
       String.join (composed.toList.map fun (c, g) => s!"{c} {g}\n")
