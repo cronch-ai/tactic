@@ -93,7 +93,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.9.4"
+rev = "v0.9.5"
 ```
 
 That is all the example above needs. With none of the protocol's tools installed, `cronch` can't
