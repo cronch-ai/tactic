@@ -50,13 +50,17 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     goal.assign value
   -- Naming the goal takes seconds on Mathlib (exporting and translating all it uses). With
   -- `cronch.name` off, it is named only to look it up.
-  unless cronch.name.get o || (← mayAsk) || (← answers.pathExists) do
+  -- With no translator, a goal can't be named at all.
+  let found ← translatorFound
+  unless found && (cronch.name.get o || (← mayAsk) || (← answers.pathExists)) do
+    let why := if found then m!"`cronch.name` is off"
+      else m!"`{cronch.translate.get o}` is not installed"
     if let some (proof, tac) ← quick then
       close (mkAppN proof xs).headBeta m!"`{← oneLine tac}`"
-      logInfo m!"cronch: goal closed by `{← oneLine tac}`"
+      logInfo m!"cronch: goal closed by `{← oneLine tac}`, not named ({why})"
       replaceMainGoal []
       return
-    logWarning m!"cronch: open goal, not named (`cronch.name` is off)"
+    logWarning m!"cronch: open goal, not named ({why})"
     goal.admit
     replaceMainGoal []
     return
