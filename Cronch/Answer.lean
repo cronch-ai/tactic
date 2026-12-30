@@ -77,7 +77,7 @@ inductive `<h>.<its Lean name>` (`<h>.LT`, `<h>.LT.mk`, `<h>.LT.rec`), since tra
 those names; a theorem by its construction `<c>.<g>` and, where it is cited, by its goal `<g>`.
 
 Translation keeps no names of definitions, so definitions that differ only by names have one CID:
-`instHAdd` and `instHMul` are one definition. Such a CID is left out: it
+`outParam` and `semiOutParam` are one definition. Such a CID is left out: it
 names no one constant of the file. `placement` decides which of the rest are the file's. -/
 def fileNames (summary : Json) : CoreM (Std.HashMap Name Name) := do
   let env ← getEnv
@@ -109,35 +109,34 @@ partial def renameExpr (f : Name → Name) (e : Expr) : Expr :=
     | .proj s i x => some (.proj (f s) i (renameExpr f x))
     | _ => none
 
-/-- `e` without annotations (`@&`). -/
-partial def dropAnnotations (e : Expr) : Expr :=
-  e.replace fun
-    | .mdata _ b => some (dropAnnotations b)
-    | _ => none
+mutual
 
-/-- Whether `a` and `b` are one expression up to binder names, binder kinds and annotations:
-translation keeps none of them. Lean's `==` ignores the first two. -/
-def sameButBinders (a b : Expr) : Bool :=
-  let annotated (e : Expr) : Bool := (e.find? (·.isMData)).isSome
-  a == b || ((annotated a || annotated b) && dropAnnotations a == dropAnnotations b)
-
-/-- Whether the file's `a` and `b` are one constant under two names: definitions with the same
-type and value, such as the `_autoParam`s of two fields whose default tactic is the same, which
-translation makes one constant; or theorems with the same statement, such as
-`Int.instIsLinearOrder` and `Lean.Grind.instIsLinearOrderInt`, which are one goal, and which the
-kernel takes for each other (proof irrelevance). Either stands for the other. -/
-def twins (env : Environment) (a b : Name) : Bool :=
+/-- Whether the file's `a` and `b` are one constant under two names, as far as an answer can tell:
+definitions with the same type and value, which translation makes one constant; or theorems with
+the same statement, such as `Int.instIsLinearOrder` and `Lean.Grind.instIsLinearOrderInt`, which are
+one goal, and which the kernel takes for each other (proof irrelevance). The same up to twins in
+turn: `WithBot` and `WithTop` are both `Option`, so `WithBot.some` and `WithTop.some`, whose types
+name them, are twins too. Either stands for the other, since the kernel unfolds both to one term. -/
+partial def twins (env : Environment) (a b : Name) : Bool :=
   a == b || match env.find? a, env.find? b with
     | some (.defnInfo v), some (.defnInfo w) =>
       v.levelParams.length == w.levelParams.length &&
-        sameButBinders v.type w.type && sameButBinders v.value w.value
+        sameIn env v.levelParams w.levelParams v.type w.type &&
+        sameIn env v.levelParams w.levelParams v.value w.value
     | some (.thmInfo v), some (.thmInfo w) =>
-      v.levelParams.length == w.levelParams.length && sameButBinders v.type w.type
+      v.levelParams.length == w.levelParams.length &&
+        sameIn env v.levelParams w.levelParams v.type w.type
     | _, _ => false
 
-/-- `a == b`, where a constant matches its twin (`twins`) and a universe level an equal one
-(`Type u` is `Sort (max 1 (u+1))`: export writes levels its own way). -/
-partial def sameUpToTwins (env : Environment) : Expr → Expr → Bool
+/-- `sameUpToTwins`, `a`'s universe parameters `us` standing for `b`'s `vs`. -/
+partial def sameIn (env : Environment) (us vs : List Name) (a b : Expr) : Bool :=
+  sameUpToTwins env (if us == vs then a else a.instantiateLevelParams us (vs.map mkLevelParam)) b
+
+/-- `a == b`, up to binder names, binder kinds and annotations (`@&`), which translation doesn't
+keep, where a constant matches its twin (`twins`) and a universe level an equal one (`Type u` is
+`Sort (max 1 (u+1))`: export writes levels its own way). -/
+partial def sameUpToTwins (env : Environment) (a b : Expr) : Bool :=
+  a == b || match a, b with
   | .const x us, .const y vs =>
     us.length == vs.length && (us.zip vs).all (fun (u, v) => u.isEquiv v) && twins env x y
   | .sort u, .sort v => u.isEquiv v
@@ -148,15 +147,26 @@ partial def sameUpToTwins (env : Environment) : Expr → Expr → Bool
     sameUpToTwins env t u && sameUpToTwins env v w && sameUpToTwins env a b
   | .proj s i a, .proj r j b => s == r && i == j && sameUpToTwins env a b
   | .mdata _ a, b | a, .mdata _ b => sameUpToTwins env a b
-  | a, b => a == b
+  | _, _ => false
+
+end
+
+/-- The Lean name in `n`, if `n` is `<CID>.<its Lean name>`: how composition names a constant whose
+translation keeps its name, which is a member of an inductive, an opaque or an axiom. Lean's kernel
+tells `Neg` and `Inv` apart by their names alone, so they are two objects. A theorem's
+`<construction>.<goal>` has no Lean name. -/
+def leanName (n : Name) : Option Name :=
+  match n.components with
+  | .str .anonymous h :: k :: _ =>
+    if h.startsWith "bafyrei" && !k.toString.startsWith "bafyrei" then
+      some (n.replacePrefix (.mkSimple h) .anonymous)
+    else none
+  | _ => none
 
 /-- The file's name of the answer's constant `n`: given by `names`, learned in `m`, or its own. -/
 def knownName (env : Environment) (names m : Std.HashMap Name Name) (n : Name) : Option Name :=
-  match names[n]? with
-  | some f => some f
-  | none => match m[n]? with
-    | some f => some f
-    | none => if env.contains n then some n else none
+  names[n]? <|> m[n]? <|> (if env.contains n then some n else none) <|>
+    (leanName n).filter env.contains
 
 /-- The names `a`, the answer's, says for `b`, the file's, added to `m`, or none if their shapes
 differ. -/
@@ -168,7 +178,9 @@ where
   go (m : Std.HashMap Name Name) : Expr → Expr → Option (Std.HashMap Name Name)
     | .const x _, .const y _ => match known m x with
       | some f => if twins env f y then some m else none
-      | none => if env.contains y && exported.constMap.contains x then some (m.insert x y)
+      -- One that keeps its name, which the file lacks, is none of the file's.
+      | none => if env.contains y && exported.constMap.contains x && (leanName x).isNone then
+          some (m.insert x y)
         else none
     | .app f a, .app g b => go m f g >>= (go · a b)
     | .lam _ t a _, .lam _ u b _ | .forallE _ t a _, .forallE _ u b _ => go m t u >>= (go · a b)
@@ -181,10 +193,10 @@ where
     | a, b => if a == b || (a.isSort && b.isSort) then some m else none
 
 /-- The file's names of the answer's constants that `names` can't give, learned from how the
-constants it can give use them: translation merges same-shaped constants (`HAdd.hAdd` and
-`HMul.hMul` are one), so their names come from the file's type of a constant they appear in.
-`Nat.add_assoc`'s type, read beside the answer's, says which merged constant is `HAdd.hAdd`,
-whose type then says which is `HAdd`, and so on. The first name learned for a constant is kept.
+constants it can give use them: translation keeps no names of definitions, so their names come from
+the file's type of a constant they appear in. `Nat.add_assoc`'s type, read beside the answer's, says
+which definition is `HAdd.hAdd`, and so on. The first name learned for a constant is kept: of two
+that share a CID, such as `WithBot` and `WithTop`, either will do (`twins`).
 A wrong one makes the kernel reject the answer, never accept a wrong one. -/
 partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name) :
     CoreM (Std.HashMap Name Name) := do
@@ -221,9 +233,8 @@ partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap 
 name if the file has one of that name (a built-in), where that constant has the same type (and
 constructors' types) once renamed; otherwise under `under`, to be added and checked. A constant
 used where the file's is skipped needs no check: everything that uses it is checked against the
-file's. Same names and another type make another constant: an answer's `instHAdd`, which
-translation can't tell from `instHMul`, goes under `under`, and so does anything whose type names
-it. A constructor or recursor goes where its inductive goes. -/
+file's. Same names and another type make another constant: it goes under `under`, and so does
+anything whose type names it. A constructor or recursor goes where its inductive goes. -/
 def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
     (under : Name) : CoreM (Name → Name) := do
   let env ← getEnv
@@ -232,9 +243,9 @@ def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
     | some (.recInfo v) => v.all.headD n
     | _ => n
   let file (n : Name) : Option Name :=
-    match names[n]? with
+    match knownName env names {} n with
     | some m => some m
-    | none => if env.contains n then some n else match exported.constMap[n]? with
+    | none => match exported.constMap[n]? with
       -- A recursor is named after its inductive, whose name may be learned and not given.
       | some (.recInfo _) => names[owner n]?.map (n.updatePrefix ·)
       | _ => none
@@ -285,6 +296,22 @@ def addExported (exported : LeanExport.ExportedEnv) (f : Name → Name) : CoreM 
     | .axiomInfo _ | .quotInfo _ =>
       throwError "cronch: the answer rests on {f n}, an axiom this file doesn't have"
 
+/-- `n` as JSON, one string or number for each of its components. `String.toName` doesn't read back
+what `Name.toString` writes for a name with macro scopes, as some of Mathlib's theorems have. -/
+def nameJson (n : Name) : String :=
+  let part : Name → Json
+    | .str _ s => .str s
+    | .num _ k => toJson k
+    | .anonymous => .null
+  (Json.arr (n.components.toArray.map part)).compress
+
+/-- The name `nameJson` wrote as `s`, or `s` itself as a name, as `dir/local` had it up to 0.9.5. -/
+def readName (s : String) : Name := match Json.parse s with
+  | .ok (.arr parts) => parts.foldl (init := .anonymous) fun n p => match p with
+    | .str s => .str n s
+    | p => .num n (p.getNat?.toOption.getD 0)
+  | _ => s.toName
+
 /-- Checks the answer in `dir` to the goal whose translation is `summary` and `objects`, and adds
 it to the environment: each `(construction, goal)` of `dir/pairs` composed by `cronch-compose`
 into Lean declarations, renamed to the file's own constants where the translation names them,
@@ -325,7 +352,8 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
   let found := dir / "local"
   if ← found.pathExists then
     for line in (← IO.FS.readFile found).splitOn "\n" do
-      if let [g, n] := line.splitOn " " then names := names.insert (Name.mkSimple g) n.toName
+      if let g :: n@(_ :: _) := line.splitOn " " then
+        names := names.insert (Name.mkSimple g) (readName (" ".intercalate n))
   let [c, g] := pairs.getLast!.splitOn " " | throwError "cronch: {dir}/pairs: {pairs.getLast!}"
   composed := composed.push (c, g)
   let skipped := names

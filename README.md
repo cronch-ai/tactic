@@ -77,10 +77,10 @@ flowchart LR
   with a warning. The node is never trusted.
 
 A constant the answer uses is the file's own where the translation names it and its type is the
-file's constant's type, renamed. The others go under `<declaration>.cronch.<CID>`: translation
-keeps no names, so `HAdd` and `HMul`, which differ only by names, have one CID, and an answer
-can't say which it means. So does `LT.lt`, whose type names `LT`, one CID with `LE`. The kernel
-decides that the answer's statement is the goal, by unfolding both.
+file's constant's type, renamed. The others go under `<declaration>.cronch.<CID>`. Translation
+keeps the names of structures, so `HAdd` and `HMul` are two objects, but not those of definitions:
+Mathlib's `WithBot` and `WithTop` are both `Option`, and have one CID. Either name does for it, since
+the kernel unfolds both. The kernel decides that the answer's statement is the goal, the same way.
 
 Bounties, private tasks and quick tactics on a node follow the design in cronch-ai/platform
 `docs/2026-12-23-by-cronch.md`.
@@ -93,7 +93,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.9.5"
+rev = "v0.9.6"
 ```
 
 That is all the example above needs. With none of the protocol's tools installed, `cronch` can't

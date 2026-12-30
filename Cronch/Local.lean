@@ -51,6 +51,18 @@ def outline : Expr → (hypotheses : Nat := 0) → Nat × Nat
   | .mdata _ b, k => outline b k
   | e, k => (k, e.getAppNumArgs)
 
+/-- Whether the file's theorem `d` states what the answer's goal `c` does, so that `placement` puts
+`c` at it: read beside each other, and then compared with their universe parameters in order.
+`Option.map₂_comm._proof_1_1` is `Option.map₂_comm` with its universes in another order, so it can't
+stand for it. -/
+def states (env : Environment) (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
+    (c : ConstantInfo) (d : TheoremVal) : Bool :=
+  c.levelParams.length == d.levelParams.length &&
+    match matchAll env exported names c.type d.type with
+    | some m => sameIn env c.levelParams d.levelParams
+        (renameExpr (fun n => (knownName env names m n).getD n) c.type) d.type
+    | none => false
+
 /-- For each of `goals`, axioms of `exported`, a theorem of the file with its statement, if there
 is one that doesn't rest on `sorry`. One walk of the file's theorems: on Mathlib that is half a
 million, so each is compared only with the goals of its outline. -/
@@ -64,8 +76,7 @@ def findLocal (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
   let candidates := env.constants.fold (init := (#[] : Array (Name × Name))) fun out n d =>
     match d with
     | .thmInfo v => (outlined.getD (outline v.type) #[]).foldl (init := out) fun out (g, c) =>
-      if c.levelParams.length == v.levelParams.length &&
-          (matchAll env exported names c.type v.type).isSome then out.push (g, n) else out
+      if states env exported names c v then out.push (g, n) else out
     | _ => out
   let mut found : Std.HashMap Name Name := {}
   for (g, n) in candidates do
@@ -82,8 +93,8 @@ def shown (names : Std.HashMap Name Name) (type : Expr) : CoreM String := do
 
 /-- The node's answer to `goal`, written to `dir`: its own proof, and one of each goal that proof
 cites that no theorem of the file proves, and so on. A cited goal the file proves is a line
-`<goal> <theorem>` of `dir/local`. None if every goal has a proof, or else the reason of the first
-that has none, with the statement still to prove. -/
+`<goal> <theorem>` of `dir/local`, the theorem as `nameJson` writes it. None if every goal has a
+proof, or else the reason of the first that has none, with the statement still to prove. -/
 def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
     CoreM (Option String) := do
   let compose := cronch.compose.get (← getOptions)
@@ -138,7 +149,7 @@ def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
         match found[Name.mkSimple c]? with
         | some n =>
           names := names.insert (Name.mkSimple c) n
-          lines := s!"{c} {n}" :: lines
+          lines := s!"{c} {nameJson n}" :: lines
         | none =>
           todo := c :: todo
           if let some d := exported.constMap[Name.mkSimple c]? then

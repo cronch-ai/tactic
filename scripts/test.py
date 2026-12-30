@@ -14,8 +14,9 @@ the answer rests on no axiom the same proof with `sorry` filled in by hand doesn
 node that holds tests/store/TwoMulSelf.lean's proof and none of the library's, it closes
 tests/Local.lean's goal, each library lemma the proof cites being the file's own; without the
 proof of a lemma neither has, the goal stays open and the warning states that lemma. Of two
-theorems that differ only in which of two structures of one type they are about
-(tests/match/Alike.lean), each is found for its own statement. Asked about
+theorems that differ only in which of two structures of one type they are about, or of two that
+differ only by name, or in the order of their universes (tests/match/Alike.lean), each is found for
+its own statement; and one is found for a statement that names a definition's twin. Asked about
 tests/DoubleEven.lean's goal, which the node lacks, the tactic sends the goal and `double`, the
 one object it links that the node's language doesn't reach. A node that holds only its language
 answers that `solve` `missing`; the tactic sends it once more, with everything the goal reaches
@@ -268,8 +269,12 @@ def answers():
         out, _ = tactic(local, "cronch.quick=false", f"cronch.answers={t / 'local-answers'}")
         yield "library lemmas, offline", CLOSED.findall(out) == closed and "sorryAx" not in out, out
         out, ok = tactic(root / "tests/match/Alike.lean")
-        yield "structures of one type", (
-            ok and "small: some (small_one)" in out and "big: some (big_one)" in out
+        yield "lemmas that look alike", (
+            ok and all(f"{n}: some ({t})" in out for n, t in [
+                ("small", "small_one"), ("big", "big_one"),
+                ("flip", "flip_twice"), ("turn", "turn_twice"),
+                ("uv", "pair_uv"), ("vu", "pair_vu"), ("mixed", "low_ne")])
+            and "names read back: true, Nat.add_comm" in out
         ), out
         # The same node without the proof of `omega`'s own helper, which no library has: the goal stays
         # open, and the warning says what is still to prove (a goal keeps no variable names).
