@@ -120,10 +120,10 @@ def shown (names : Std.HashMap Name Name) (type : Expr) : CoreM String := do
   return (← (ppExpr type).run').pretty
 
 /-- The node's answer to `goal`, written to `dir`: its own proof, and one of each goal that proof
-cites that no theorem of the file proves, and so on. A cited goal the file proves is a line
+cites that no theorem of the file proves, and so on. `first` is `goal`'s own, asked for already. A cited goal the file proves is a line
 `<goal> <theorem>` of `dir/local`, the theorem as `nameJson` writes it. None if every goal has a
 proof, or else the reason of the first that has none, with the statement still to prove. -/
-def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
+def askOnly (goal : String) (objects dir first : System.FilePath) (summary : Json) :
     CoreM (Option String) := do
   let compose := cronch.compose.get (← getOptions)
   let language := (summary.getObjValD "language").getStr?.toOption.getD ""
@@ -147,12 +147,12 @@ def askOnly (goal : String) (objects dir : System.FilePath) (summary : Json) :
         continue
       asked := g :: asked
       -- Objects already fetched are local to the next ask.
-      let one := tmp / s!"one-{asked.length}"
+      let one := if g == goal then first else tmp / s!"one-{asked.length}"
       for e in ← objects.readDir do
         unless ← (all / e.fileName).pathExists do
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
-      if let some why ← ask g all one "one" then
-        return some <| if g == goal then why else s!"{why}\nits answer cites a lemma this file doesn't prove: {says.getD g g}\n{goalPage g}"
+      if let some why ← if g == goal then pure none else ask g all one "one" then
+        return some s!"{why}\nits answer cites a lemma this file doesn't prove: {says.getD g g}\n{goalPage g}"
       for e in ← one.readDir do
         if e.fileName != "pairs" then
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
