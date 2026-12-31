@@ -1,5 +1,5 @@
 /-
-Quick tactics, on this machine: `grind`, `simp`, `omega` and `decide`, tried on the goal under a
+Quick tactics, on this machine: `grind`, `simp`, `omega`, `decide` and `rfl`, tried on the goal under a
 small heartbeat limit, in the file's own environment (its instances and attributes, which kernel
 form keeps none of); then `grind` and `simp` again, unfolding the file's own definitions the goal
 uses and any constants `cronch [...]` names. A proof one finds is kept as an answer, like a
@@ -54,12 +54,14 @@ def fileDefs (e : Expr) : MetaM (Array Name) := do
   return defs
 
 /-- The quick tactics, in the order they are tried: each alone, then, if there is anything to
-unfold (`unfold`, by name), `grind` and `simp` with it. `simp` also states a function equation
+unfold (`unfold`, by name), `grind` and `simp` with it. `rfl` closes what is true by definition
+through an instance of the file, such as `x ∈ s`, which the others don't unfold. `simp` also states a function equation
 point by point (`funext_iff`) and a statement about every `i : Fin (n + 1)` for `0` and each
 successor (`Fin.forall_fin_succ`), so `f = g` on `Fin 3` becomes three equations; `grind` gets
 what `simp` leaves. -/
 def quickTactics (unfold : Array Name) : MetaM (List (TSyntax `tactic)) := do
-  let alone := [← `(tactic| grind), ← `(tactic| simp), ← `(tactic| omega), ← `(tactic| decide)]
+  let alone := [← `(tactic| grind), ← `(tactic| simp), ← `(tactic| omega), ← `(tactic| decide),
+    ← `(tactic| rfl)]
   if unfold.isEmpty then return alone
   let ids ← unfold.mapM fun n => return mkIdent (← unresolveNameGlobal n)
   let grindArgs : Array (TSyntax `Lean.Parser.Tactic.grindParam) ←

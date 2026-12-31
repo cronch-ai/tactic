@@ -2,7 +2,7 @@
 
 `by cronch`, a Lean tactic you write where you would write `sorry`. It turns the goal in front of
 it into a [Cronch](https://github.com/cronch-ai/protocol) goal on your machine, and closes it with
-a node's answer, or a proof `grind`, `simp`, `omega` or `decide` finds on your machine, checked by
+a node's answer, or a proof `grind`, `simp`, `omega`, `decide` or `rfl` finds on your machine, checked by
 Lean's own kernel.
 
 ```lean
@@ -40,7 +40,7 @@ flowchart LR
   C --> A{".cronch/answers/CID?"}
   A -- "no, in the editor" --> N["ask the node: solve, fetch"] --> A
   A -- yes --> K["cronch-compose, then Lean's kernel, in this file"] --> D["goal closed"]
-  A -- "no" --> Q{"grind, simp, omega, decide"}
+  A -- "no" --> Q{"grind, simp, omega, decide, rfl"}
   Q -- "a proof" --> S["keep it as the answer"] --> A
   Q -- "none" --> O["open goal + link, as sorry"]
 ```
@@ -56,8 +56,8 @@ flowchart LR
   goal's warning gives its reason, and if the answer cites a lemma that neither your file nor the
   node proves, that lemma's statement. `set_option cronch.ask false` keeps the goal from
   ever leaving your machine.
-- **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega` and
-  `decide`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
+- **Quick tactics** run when there is still no answer: `grind`, then `simp`, `omega`,
+  `decide` and `rfl`, each under `set_option cronch.heartbeats` (20000, in thousands like `maxHeartbeats`),
   on the goal itself, `∀` every hypothesis in scope (as `revert` would leave it): they see no
   hypothesis the goal doesn't state, so their proof is an answer to the goal. It is kept in
   `.cronch/answers/<goal>/` like a node's answer, and checked the same way. `set_option
@@ -103,7 +103,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.14.2"
+rev = "v0.15.0"
 ```
 
 That is all. The first `lake build` downloads, into the package's `.lake/`, the tools the tactic
