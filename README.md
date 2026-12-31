@@ -103,7 +103,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.11.3"
+rev = "v0.14.2"
 ```
 
 That is all. The first `lake build` downloads, into the package's `.lake/`, the tools the tactic

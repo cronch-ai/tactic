@@ -319,11 +319,15 @@ fn key_path() -> Option<PathBuf> {
 }
 
 /// The login's secret key, written by `cronch login`: one line per algorithm, its name and its
-/// 32-byte seed in hex. None if there's no such file; a file that doesn't parse fails, since
+/// 32-byte seed in hex. None if there's no such file; one that can't be read or parsed fails, since
 /// carrying on unsigned would get only `signed/v1:required`.
 fn read_key() -> Option<SecretKey> {
     let path = key_path()?;
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => fail(&format!("{}: {e}", path.display())),
+    };
     let mut seeds = BTreeMap::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let (name, hex) = line.split_once(' ').unwrap_or((line, ""));
