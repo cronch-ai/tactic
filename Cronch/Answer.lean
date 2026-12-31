@@ -7,6 +7,7 @@ module
 public meta import Lean
 public meta import LeanExport.Parse
 public import Cronch.Goal
+public import Cronch.Compile
 
 public meta section
 
@@ -302,14 +303,26 @@ kernel's own, made with their inductive. -/
 def addExported (exported : LeanExport.ExportedEnv) (need : NameSet) (f : Name → Name) :
     CoreM Unit := do
   let ty (c : ConstantInfo) := renameExpr f c.type
+  let under := (← getEnv).asyncPrefix?.getD .anonymous ++ `cronch
   for n in exported.constOrder do
     if !need.contains n || (← getEnv).contains (f n) then continue
     let some c := exported.constMap[n]? | continue
     match c with
-    | .defnInfo v => addDecl <| .defnDecl { v with
+    | .defnInfo v =>
+      let d : Declaration := .defnDecl { v with
         name := f n, type := ty c, value := renameExpr f v.value, all := v.all.map f }
-    | .thmInfo v => addDecl <| .thmDecl { v with
-        name := f n, type := ty c, value := renameExpr f v.value, all := v.all.map f }
+      addDecl d
+      unless ← Meta.MetaM.run' (Meta.isProp (ty c)) do
+        Meta.MetaM.run' (compileProgram under d)
+    | .thmInfo v =>
+      if ← Meta.MetaM.run' (Meta.isProp (ty c)) then
+        addDecl <| .thmDecl { v with name := f n, type := ty c, value := renameExpr f v.value, all := v.all.map f }
+      else
+        let d : Declaration := .defnDecl {
+          name := f n, levelParams := v.levelParams, type := ty c, value := renameExpr f v.value,
+          hints := .abbrev, safety := .safe, all := v.all.map f }
+        addDecl d
+        Meta.MetaM.run' (compileProgram under d)
     | .opaqueInfo v => addDecl <| .opaqueDecl { v with
         name := f n, type := ty c, value := renameExpr f v.value, all := v.all.map f }
     | .inductInfo v =>
