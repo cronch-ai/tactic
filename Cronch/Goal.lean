@@ -19,12 +19,13 @@ register_option cronch.translate : String := {
   descr := "The protocol's `cronch-lean4-translate` binary, by path or by name on PATH"
 }
 
-/-- Whether `cronch.translate` names a file, by path or by name on `PATH`. -/
-def translatorFound : CoreM Bool := do
+/-- The file `cronch.translate` names, by path or by name on `PATH`, if there is one. -/
+def translatorPath : CoreM (Option System.FilePath) := do
   let cmd := cronch.translate.get (← getOptions)
-  if cmd.contains '/' then return ← System.FilePath.pathExists cmd
   let path := (← IO.getEnv "PATH").getD ""
-  path.splitOn ":" |>.anyM fun d => (System.FilePath.mk d / cmd).pathExists
+  let files := if cmd.contains '/' then [System.FilePath.mk cmd]
+    else path.splitOn ":" |>.map fun d => System.FilePath.mk d / cmd
+  files.findM? (·.pathExists)
 
 /-- The built-ins (protocol `spec/languages/lean4.md`, "The Built-in Table"). The translator makes the
 language from them when the export declares them all. -/
@@ -62,19 +63,19 @@ def specLevelParams (spec : Expr) (declared : List Name) : List Name :=
   let first := declared.filter used.contains
   first ++ ((used.filter (!first.contains ·)).qsort Name.lt).toList
 
-/-- The declaration that adds `ci` to a kernel environment: with its whole mutual group for an
+/-- The declaration that adds `ci`, one of the constants `find?` finds: with its whole mutual group for an
 inductive type, none for what adding another makes (constructors, recursors). -/
-def declOf (env : Kernel.Environment) (ci : ConstantInfo) : Option Declaration :=
+def declOf (find? : Name → Option ConstantInfo) (ci : ConstantInfo) : Option Declaration :=
   match ci with
   | .defnInfo v => some (.defnDecl v)
   | .thmInfo v => some (.thmDecl v)
   | .axiomInfo v => some (.axiomDecl v)
   | .opaqueInfo v => some (.opaqueDecl v)
   | .inductInfo v => some <| .inductDecl v.levelParams v.numParams (v.all.filterMap fun n =>
-      match env.find? n with
+      match find? n with
       | some (.inductInfo i) =>
         let ctors := i.ctors.filterMap fun c =>
-          (env.find? c).map fun c => ({ name := c.name, type := c.type } : Constructor)
+          (find? c).map fun c => ({ name := c.name, type := c.type } : Constructor)
         some ({ name := n, type := i.type, ctors } : InductiveType)
       | _ => none) v.isUnsafe
   | _ => none
@@ -103,7 +104,7 @@ where
         | _ => []
       let (begun, k) ← go (ci.getUsedConstantsAsSet.toList ++ ctorTypes) (begun, k)
       if (k.find? n).isSome then return (begun, k)
-      match declOf own ci with
+      match declOf own.find? ci with
       | some d => return (begun, ← k.addDeclWithoutChecking d)
       | none => return (begun, k)
 

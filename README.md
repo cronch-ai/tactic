@@ -74,6 +74,11 @@ flowchart LR
   answer that adds an axiom is refused, and one the kernel rejects (a changed byte, another goal's
   answer) fails the build. One a node has just sent is dropped instead, and the goal stays open
   with a warning. The node is never trusted.
+- **Remembering**: naming a goal and composing its answer take seconds on Mathlib, so a build keeps
+  the declarations of each proof it checked in `.lake/cronch/`. While the statement, the definitions
+  it uses, the imports, the translator and the answer are the same, the next build only has the
+  kernel check those again. Nothing there is trusted, and deleting it is safe. `set_option
+  cronch.cache ""` turns it off.
 - **Programs**: a goal can be a type of data, such as `{ f : Nat → Nat // ∀ n, f n * f n ≤ n ∧ n <
   (f n + 1) * (f n + 1) }`, written `def isqrt : ... := by cronch`. Its answer is a program with
   its proof, checked the same way, and compiled, so `#eval isqrt.val 99` runs it (`tests/data/`).

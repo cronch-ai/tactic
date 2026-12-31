@@ -8,6 +8,7 @@ module
 
 public import Cronch.Goal
 public import Cronch.Answer
+public import Cronch.Cache
 public import Cronch.Local
 public import Cronch.Quick
 public import Cronch.Tools
@@ -42,6 +43,8 @@ syntax (name := cronch) "cronch" (" [" ident,* "]")? : tactic
   finally IO.setNumHeartbeats heartbeats
 where closeGoal (hints : Array Name) : TacticM Unit := do
   let goal ← getMainGoal
+  -- Before a quick tactic adds anything: what the next build starts from.
+  let start ← getEnv
   -- The goal with its hypotheses, closed: what is named, asked, proved, and left open.
   let (goal, spec) ← closedGoal goal
   let us := specLevelParams spec (← Term.getLevelNames).reverse
@@ -59,11 +62,13 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
       (dir : System.FilePath) (found : MessageData) : TacticM Unit := do
     let (proof, c) ← withCurrHeartbeats (addAnswer dir objects summary)
     close (.const proof (us.map mkLevelParam)) m!"{dir}"
+    if let some path ← cachePath spec us then
+      rememberAnswer path answers start { goal := cid, construction := c, proof }
     logInfo m!"cronch: goal {cid} closed by {c}{found}, checked by Lean's kernel\n{goalPage cid}"
   -- Naming the goal takes seconds on Mathlib (exporting and translating all it uses). With
   -- `cronch.name` off, it is named only to look it up.
   -- With no translator, a goal can't be named at all.
-  let found ← translatorFound
+  let found := (← translatorPath).isSome
   unless found && (cronch.name.get o || (← mayAsk) || (← answers.pathExists)) do
     let why := if found then m!"`cronch.name` is off"
       else m!"`{cronch.translate.get o}` is not installed"
@@ -76,6 +81,17 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     goal.admit
     replaceMainGoal []
     return
+  let path ← if ← answers.pathExists then cachePath spec us else pure none
+  if let some path := path then
+    let before ← saveState
+    try
+      if let some c ← withCurrHeartbeats (recallAnswer path answers) then
+        close (.const c.proof (us.map mkLevelParam)) m!"{path}"
+        logInfo m!"cronch: goal {c.goal} closed by {c.construction}, checked by Lean's kernel\n\
+          {goalPage c.goal}"
+        replaceMainGoal []
+        return
+    catch _ => before.restore
   withGoal spec us fun cid summary objects => do
     let dir := answers / cid
     let mut answered ← dir.pathExists

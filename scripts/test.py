@@ -51,6 +51,11 @@ for it kept by hand closes it on the next build, checked by the kernel, which ev
 it runs with `#eval`. A node that holds three tools found elsewhere (tests/store/Dedup.lean), each a new recursive
 function, closes tests/data/Wish.lean's goals, asked and then kept, and each runs with `#eval`.
 
+Remembered: with `cronch.cache` set, a build closes a goal by the answer the last one checked, without
+composing it, in a plain file and in a `module` file. It doesn't when a definition of the goal, or a
+byte of the answer, changed or the answer is gone; and with another proof or a broken file in the
+cache, the answer itself closes the goal. The other parts remember nothing.
+
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
@@ -92,8 +97,13 @@ CLOSED = re.compile(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+)")
 
 
 def tactic(path, *options, env={}):
-    """What `by cronch` prints for the file, with `-D` options, and whether it elaborated."""
-    out = subprocess.run(["lake", "env", "lean", *(f"-Dweak.{o}" for o in options), str(path)],
+    """What `by cronch` prints for the file, with `-D` options, and whether it elaborated. It remembers
+    nothing of another run, unless `options` says where."""
+    options = ("cronch.cache=", *options)
+    # Compiled, as Lake runs it in a project: interpreted, some of its failures don't show.
+    libs = [f"--load-dynlib={so}" for so in sorted((root / ".lake/build/lib").glob("libcronch_*Tactic.so"))]
+    assert libs, "no compiled tactic: run `lake build` first"
+    out = subprocess.run(["lake", "env", "lean", *libs, *(f"-Dweak.{o}" for o in options), str(path)],
                          capture_output=True, text=True, cwd=root, env={**os.environ, **env})
     return out.stdout, out.returncode == 0
 
@@ -471,6 +481,63 @@ def kept():
         yield "the next build closes it too", ok and CLOSED.findall(out) == found, out
 
 
+def remembered():
+    """A build that remembers an answer it checked closes the goal again without composing it, and
+    only while the goal, the definitions it uses and the answer are the same."""
+    source = (root / "tests/KeptUnfolds.lean").read_text()
+    module = "module\n\npublic import Cronch\n\npublic section\n" + (root / "tests/Kept.lean").read_text().replace(
+        "import Cronch\n", "", 1)
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        for label, text in [("", source), ("module: ", module)]:
+            path, answers, cache = t / f"Remembered{len(label)}.lean", t / f"answers{len(label)}", t / f"cache{len(label)}"
+            path.write_text(text)
+            options = [f"cronch.answers={answers}", f"cronch.cache={cache}"]
+            first, _ = tactic(path, *options)
+            found = CLOSED.findall(first)
+            yield f"{label}an answer is found and remembered", len(found) == 1 and len(list(cache.iterdir())) == 2, first
+            # With no composer, only what is remembered can close it.
+            again = [*options, "cronch.quick=false"]
+            out, ok = tactic(path, *again, "cronch.compose=/nonexistent")
+            yield f"{label}the next build closes it without composing", ok and CLOSED.findall(out) == found, out
+            axioms = re.compile(r"depends on axioms: \[[^\]]*\]")
+            yield f"{label}on the same axioms", axioms.findall(out) == axioms.findall(first), out
+        path, answers, cache = t / "Remembered0.lean", t / "answers0", t / "cache0"
+        again = [f"cronch.answers={answers}", f"cronch.cache={cache}", "cronch.quick=false"]
+        found = CLOSED.findall(tactic(path, *again)[0])
+
+        # The statement reads the same, but it is another goal.
+        changed = source.replace("n + n", "n + n + 0", 1)
+        path.write_text(changed)
+        out, _ = tactic(path, *again)
+        yield "a changed definition is another goal, left open", (
+            changed != source and not CLOSED.findall(out) and OPEN.findall(out) not in ([], [found[0][0]])), out
+        path.write_text(source)
+
+        # Another goal's proof, and a file that is none, in place of this one's.
+        entry, other = next(cache.glob("*.olean")), next((t / "cache8").glob("*.olean"))
+        for what, data in [("another goal's proof", other.read_bytes()), ("a broken file", b"not an olean")]:
+            entry.unlink()
+            entry.write_bytes(data)
+            out, ok = tactic(path, *again)
+            yield f"{what} in the cache: the answer itself closes the goal", ok and CLOSED.findall(out) == found, out
+            out, ok = tactic(path, *again, "cronch.compose=/nonexistent")
+            yield f"{what} in the cache: replaced by the right one", ok and CLOSED.findall(out) == found, out
+            entry = next(cache.glob("*.olean"))
+
+        answer = answers / found[0][0]
+        aside = answer.rename(t / "aside")
+        out, _ = tactic(path, *again)
+        yield "with its answer gone, the goal is open", OPEN.findall(out) == [found[0][0]], out
+        aside.rename(answer)
+        proof = answer / found[0][1]
+        data = bytearray(proof.read_bytes())
+        data[-1] ^= 1
+        proof.write_bytes(data)
+        out, ok = tactic(path, *again)
+        yield "with a byte of its answer changed, the build fails", not ok and not CLOSED.findall(out), out
+
+
 def fresh():
     """The README's one `[[require]]` (by path, for this checkout) and example, in an empty folder
     with none of the protocol's tools on PATH: the build downloads them, and names the goal
@@ -629,7 +696,7 @@ def main():
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
     for part, checks in [("answers", answers), ("login", login), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
-                         ("kept", kept), ("data", data), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
+                         ("kept", kept), ("remembered", remembered), ("data", data), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
