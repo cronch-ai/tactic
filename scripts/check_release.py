@@ -1,4 +1,4 @@
-"""The release rules: lakefile.toml's version is a semantic version, and a version that is
+"""The release rules: lakefile.lean's version is a semantic version, and a version that is
 already tagged is never changed (a change after a release bumps the version).
 
 python3 scripts/check_release.py            checks
@@ -8,15 +8,16 @@ python3 scripts/check_release.py --manifest prints release.json, the release ass
                                             protocol release this version speaks
 """
 
-import json, pathlib, re, subprocess, sys, tomllib
+import json, pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 
 
 def version() -> str:
-    v = tomllib.loads((root / "lakefile.toml").read_text())["version"]
+    found = re.search(r'^  version := v!"([^"]*)"$', (root / "lakefile.lean").read_text(), re.M)
+    v = found.group(1) if found else ""
     if not re.fullmatch(r"\d+\.\d+\.\d+", v):
-        sys.exit(f"lakefile.toml: version {v!r} is not MAJOR.MINOR.PATCH")
+        sys.exit(f"lakefile.lean: version {v!r} is not MAJOR.MINOR.PATCH")
     return v
 
 
@@ -53,9 +54,10 @@ def main():
     tags = subprocess.run(["git", "tag", "--list", "v*"], capture_output=True, text=True, cwd=root).stdout.split()
     if f"v{v}" in tags:
         changed = subprocess.run(["git", "diff", "--quiet", f"v{v}", "HEAD", "--", "Cronch", "Cronch.lean",
-                                  "lakefile.toml", "lean-toolchain", "protocol-release", "helper"], cwd=root).returncode
+                                  "lakefile.lean", "lean-toolchain", "protocol-release", "helper",
+                                  "scripts/protocol.sh"], cwd=root).returncode
         if changed:
-            sys.exit(f"v{v} is released and the package changed since: bump the version in lakefile.toml")
+            sys.exit(f"v{v} is released and the package changed since: bump the version in lakefile.lean")
     print(f"ok: {v}")
 
 
