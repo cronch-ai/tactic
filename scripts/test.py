@@ -32,7 +32,8 @@ answer it keeps is the construction that translating the same proof, written by 
 theorem of the goal, makes; a build with quick tactics off closes the goal with that answer; and
 the goal no tactic proves stays open. With `cronch.name` off and no answers, `grind`'s proof
 closes the goal as found, nothing is named or kept, and the other goal stays open; with the
-answer kept, the goal is named to look it up and closed by it.
+answer kept, the goal is named to look it up and closed by it. `rfl` closes tests/Rfl.lean's goal,
+true by definition through an instance of the file, and the answer it keeps closes it again.
 
 Hypotheses: tests/Hypotheses.lean's goals, each true only with a hypothesis its conclusion
 doesn't mention (one of them a `let`'s value), are closed by quick tactics.
@@ -424,6 +425,13 @@ def quick():
         out, _ = tactic(path, "cronch.name=false", f"cronch.answers={kept}")
         yield "naming off, answers kept: named to look it up", \
             CLOSED.findall(out) == [(goal, construction)] and len(OPEN.findall(out)) == 1, out
+        path, kept = root / "tests/Rfl.lean", t / "rfl"
+        out, _ = tactic(path, f"cronch.answers={kept}")
+        yield "rfl closes a goal true by definition", (
+            len(CLOSED.findall(out)) == 1 and "found by `rfl`" in out), out
+        closed = CLOSED.findall(out)
+        out, _ = tactic(path, "cronch.quick=false", f"cronch.answers={kept}")
+        yield "rfl's kept answer, quick tactics off", closed and CLOSED.findall(out) == closed, out
 
 
 def hypotheses():
