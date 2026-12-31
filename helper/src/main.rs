@@ -47,6 +47,7 @@ fn main() {
             let goal = Hash::from_str(goal).unwrap_or_else(|_| fail(&format!("{goal} isn't a CID")));
             let mut asker = Asker {
                 node: node.clone(),
+                http: ureq::Agent::new_with_defaults(),
                 local: PathBuf::from(objects),
                 fetched: BTreeMap::new(),
                 answered: BTreeSet::new(),
@@ -75,6 +76,9 @@ fn main() {
 
 struct Asker {
     node: String,
+    /// One HTTP client for every call, so they share a connection: a new TLS handshake per call
+    /// took ~0.3 s, and a stored answer's linked objects are fetched one call each.
+    http: ureq::Agent,
     /// The objects the tactic's translation wrote.
     local: PathBuf,
     /// The objects the node gave, carried by an answer or fetched, by CID.
@@ -225,7 +229,7 @@ impl Asker {
     fn descriptor(&mut self) -> &(BTreeSet<Hash>, u64) {
         if self.descriptor.is_none() {
             let url = format!("{}{WELL_KNOWN}", origin(&self.node));
-            let descriptor = ureq::get(&url)
+            let descriptor = self.http.get(&url)
                 .call()
                 .ok()
                 .and_then(|mut r| r.body_mut().with_config().limit(1 << 20).read_to_vec().ok())
@@ -280,7 +284,7 @@ impl Asker {
         if let Some(key) = &self.key {
             signed::sign(&mut request, key, None, true).ok_or("couldn't sign the call")?;
         }
-        let mut reply = ureq::post(&self.node)
+        let mut reply = self.http.post(&self.node)
             .header("content-type", "application/cbor")
             .send(&request.encode()[..])
             .map_err(|e| format!("{}: {e}", self.node))?;
