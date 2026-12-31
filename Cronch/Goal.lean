@@ -27,15 +27,29 @@ def translatorPath : CoreM (Option System.FilePath) := do
     else path.splitOn ":" |>.map fun d => System.FilePath.mk d / cmd
   files.findM? (·.pathExists)
 
-/-- The built-ins (protocol `spec/languages/lean4.md`, "The Built-in Table"). The translator makes the
-language from them when the export declares them all. -/
+/-- The built-ins (protocol `spec/languages/lean4.md`, "The Built-in Table"), then those that Lean's
+kernel knows from 4.38 on (`lean4-facts.md`, Appendix B), which an earlier Lean may lack
+(`builtinsOf`). The translator makes the language from them when the export declares them all. -/
 def builtins : List Name := [
   ``Nat, ``Nat.zero, ``Nat.succ, ``Nat.add, ``Nat.sub, ``Nat.mul, ``Nat.pow, ``Nat.gcd, ``Nat.div,
   ``Nat.mod, ``Nat.beq, ``Nat.ble, ``Nat.land, ``Nat.lor, ``Nat.xor, ``Nat.shiftLeft,
   ``Nat.shiftRight, ``String, ``String.ofList, ``Char, ``Char.ofNat, ``List, ``List.nil,
   ``List.cons, ``Bool, ``Bool.true, ``eagerReduce, ``Eq, ``Quot, ``Quot.mk, ``Quot.lift, ``Quot.ind,
   ``outParam, ``semiOutParam, ``optParam, ``autoParam, ``propext, ``Quot.sound, ``Classical.choice,
-  ``Not, ``Ne, ``GT.gt, ``LT.lt, ``GE.ge, ``LE.le, ``False]
+  ``Not, ``Ne, ``GT.gt, ``LT.lt, ``GE.ge, ``LE.le, ``False,
+  ``Array.mk, ``ByteArray, ``ByteArray.size, `ByteArray.getAsNat!, ``UInt8, ``UInt8.ofNat]
+
+/-- The built-ins this Lean has. -/
+def builtinsOf (env : Environment) : List Name := builtins.filter env.contains
+
+/-- The version of the export format this Lean writes, from the first line of an export: what
+`cronch-compose` is told, so that it writes what this Lean reads. -/
+def exportFormat : IO String := do
+  let env ← mkEmptyEnvironment
+  let (out, _) ← IO.FS.withIsolatedStreams <| LeanExport.M.run env LeanExport.dumpMetadata
+  IO.ofExcept do
+    let line ← Json.parse ((out.splitOn "\n").headD "")
+    (← (← line.getObjVal? "meta").getObjVal? "format").getObjValAs? String "version"
 
 /-- The goal `mvar` with every hypothesis reverted into it, as `revert` does: a goal with no local
 variables, whose type `spec` states the whole local context, `∀ x, ∀ (h : P x), T`. A `let` stays a
@@ -76,7 +90,8 @@ def declOf (find? : Name → Option ConstantInfo) (ci : ConstantInfo) : Option D
       | some (.inductInfo i) =>
         let ctors := i.ctors.filterMap fun c =>
           (find? c).map fun c => ({ name := c.name, type := c.type } : Constructor)
-        some ({ name := n, type := i.type, ctors } : InductiveType)
+        -- from Lean 4.38 the type also says what the kernel worked out about it: `i` has it
+        some ({ i with name := n, type := i.type, ctors } : InductiveType)
       | _ => none) v.isUnsafe
   | _ => none
 
@@ -196,7 +211,7 @@ partial def dumpGoals (env : Environment) (auxes : List Name) : IO Unit := do
   LeanExport.M.run env do
     LeanExport.initState env
     LeanExport.dumpMetadata
-    for b in builtins do LeanExport.dumpConstant b
+    for b in builtinsOf env do LeanExport.dumpConstant b
     let recursors := (← get).recursorMap
     let whole := (← get).visitedConstants
     let proofs : NameSet := auxes.foldl (init := {}) fun ps aux =>
@@ -292,7 +307,7 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
     -- elaboration, so they are given back, or the next step of `cronch` runs out.
     let heartbeats ← IO.getNumHeartbeats
     let (out, _) ← IO.FS.withIsolatedStreams <|
-      if whole then LeanExport.dumpEnv env (builtins ++ [aux]) else dumpGoal env aux
+      if whole then LeanExport.dumpEnv env (builtinsOf env ++ [aux]) else dumpGoal env aux
     IO.setNumHeartbeats heartbeats
     return out
 
