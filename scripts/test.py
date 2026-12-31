@@ -41,6 +41,9 @@ Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose state
 two of Lean's theorems prove, is closed on the next build by the answer it kept, in a plain file
 and in a `module` file; the answer leaves out the proofs of theorems the file can use.
 
+Login: a node that answers only keys registered with it leaves tests/Holes.lean's goal open until
+`cronch login` registers this machine's key, then closes it.
+
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
@@ -81,10 +84,10 @@ def run(cmd, **kw):
 CLOSED = re.compile(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+)")
 
 
-def tactic(path, *options):
+def tactic(path, *options, env={}):
     """What `by cronch` prints for the file, with `-D` options, and whether it elaborated."""
     out = subprocess.run(["lake", "env", "lean", *(f"-Dweak.{o}" for o in options), str(path)],
-                         capture_output=True, text=True, cwd=root)
+                         capture_output=True, text=True, cwd=root, env={**os.environ, **env})
     return out.stdout, out.returncode == 0
 
 
@@ -158,6 +161,15 @@ def reach(links, start, skip):
     return seen
 
 
+def reference_node():
+    """The folder tests/node.mjs runs in, beside the protocol's npm package."""
+    node_dir = protocol / "node"
+    if not (node_dir / "node_modules/cronch-protocol").exists():
+        run(["npm", "install", "--silent", "--prefix", str(node_dir), str(protocol / "cronch-protocol.tgz")])
+    shutil.copy(root / "tests/node.mjs", node_dir / "node.mjs")
+    return node_dir
+
+
 def answers():
     """The answers part; each check is a (name, passed, detail)."""
     holes = root / "tests/Holes.lean"
@@ -166,10 +178,7 @@ def answers():
         (t / "store").mkdir()
         summary = translate(root / "tests/store/TwoMulStep.lean", ["two_mul_step"], t / "store")
         _, construction, goal = summary["refs"]["two_mul_step"]
-        node_dir = protocol / "node"
-        if not (node_dir / "node_modules/cronch-protocol").exists():
-            run(["npm", "install", "--silent", "--prefix", str(node_dir), str(protocol / "cronch-protocol.tgz")])
-        shutil.copy(root / "tests/node.mjs", node_dir / "node.mjs")
+        node_dir = reference_node()
         (t / "summary.json").write_text(json.dumps(summary))
         node = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "summary.json")],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -509,6 +518,46 @@ def rebuilt():
         yield "removing the answer opens the goal again", OPEN.findall(out) == opened, out
 
 
+def login():
+    """A node that answers only registered keys closes a goal once `cronch login` has registered
+    this machine's, and not before."""
+    holes = root / "tests/Holes.lean"
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "store").mkdir()
+        summary = translate(root / "tests/store/TwoMulStep.lean", ["two_mul_step"], t / "store")
+        _, construction, goal = summary["refs"]["two_mul_step"]
+        (t / "summary.json").write_text(json.dumps(summary))
+        node = subprocess.Popen(["node", str(reference_node() / "node.mjs"), str(t / "store/out"),
+                                 str(t / "summary.json"), "--accounts"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        url = node.stdout.readline().strip()
+        key = t / "config/key"
+
+        def ask():
+            return tactic(holes, "cronch.pull=true", "cronch.quick=false", f"cronch.node={url}",
+                          f"cronch.answers={t / 'answers'}", env={"CRONCH_KEY": str(key)})[0]
+
+        def log_in(api_key):
+            return subprocess.run(["cronch", "login", url], capture_output=True, text=True, input=f"{api_key}\n",
+                                  env={k: v for k, v in os.environ.items() if k != "CRONCH_API_KEY"} | {"CRONCH_KEY": str(key)})
+
+        out = ask()
+        yield "logged out, the goal is open", OPEN.findall(out) == [goal] and "signed/v1:required" in out, out
+        got = log_in("another-api-key")
+        yield "a refused API key", got.returncode == 1 and "that API key wasn't accepted" in got.stderr, got
+        out = ask()
+        yield "a key no account holds", OPEN.findall(out) == [goal] and "signed/v1:required" in out, out
+        secret = key.read_text()
+        got = log_in("test-api-key")
+        yield "logged in, with the key already made", got.returncode == 0 and key.read_text() == secret, got
+        yield "the key is its owner's to read, and the API key isn't kept", (
+            key.stat().st_mode & 0o777 == 0o600 and "test-api-key" not in secret), oct(key.stat().st_mode)
+        out = ask()
+        stop(node)
+        yield "logged in, the node's answer closes the goal", CLOSED.findall(out) == [(goal, construction)], out
+
+
 def heartbeats():
     """`cronch`'s own work isn't counted against the declaration's `maxHeartbeats`."""
     with tempfile.TemporaryDirectory() as t:
@@ -528,7 +577,7 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {path.name}: tactic {len(got)}, fill {len(want)}, expected {len(expect)}")
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
-    for part, checks in [("answers", answers), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
+    for part, checks in [("answers", answers), ("login", login), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
                          ("kept", kept), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
         for name, ok, detail in checks():
             failed |= not ok
