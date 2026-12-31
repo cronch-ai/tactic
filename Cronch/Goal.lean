@@ -79,27 +79,33 @@ def declOf (env : Kernel.Environment) (ci : ConstantInfo) : Option Declaration :
       | _ => none) v.isUnsafe
   | _ => none
 
-/-- `k` with the constants `names` of `own`, each after the constants of `own` it uses. -/
+/-- `k` with the constants `names` of `own`, each after the constants of `own` it uses. Each is
+begun once: a type and its constructors use each other, as do mutual definitions. -/
 partial def addOwn (own : Kernel.Environment) (names : List Name) (k : Kernel.Environment) :
     Except Kernel.Exception Kernel.Environment :=
-  names.foldlM (init := k) fun k n => do
-    if (k.find? n).isSome then return k
-    let some ci := own.find? n | return k
-    match ci with
-    | .ctorInfo v => return ← addOwn own [v.induct] k
-    | .recInfo v => return ← addOwn own v.all k
-    | _ => pure ()
-    let ctorTypes := match ci with
-      | .inductInfo v => v.all.flatMap fun i => match own.find? i with
-          | some (.inductInfo i) => i.ctors.flatMap fun c =>
-              (own.find? c).map (·.type.getUsedConstants.toList) |>.getD []
-          | _ => []
-      | _ => []
-    let k ← addOwn own ((ci.getUsedConstantsAsSet.toList ++ ctorTypes).filter (· != n)) k
-    if (k.find? n).isSome then return k
-    match declOf own ci with
-    | some d => k.addDeclWithoutChecking d
-    | none => return k
+  (·.2) <$> go names ({}, k)
+where
+  go (names : List Name) (s : NameSet × Kernel.Environment) :
+      Except Kernel.Exception (NameSet × Kernel.Environment) :=
+    names.foldlM (init := s) fun (begun, k) n => do
+      if begun.contains n || (k.find? n).isSome then return (begun, k)
+      let some ci := own.find? n | return (begun, k)
+      let begun := begun.insert n
+      match ci with
+      | .ctorInfo v => return ← go [v.induct] (begun, k)
+      | .recInfo v => return ← go v.all (begun, k)
+      | _ => pure ()
+      let ctorTypes := match ci with
+        | .inductInfo v => v.all.flatMap fun i => match own.find? i with
+            | some (.inductInfo i) => i.ctors.flatMap fun c =>
+                (own.find? c).map (·.type.getUsedConstants.toList) |>.getD []
+            | _ => []
+        | _ => []
+      let (begun, k) ← go (ci.getUsedConstantsAsSet.toList ++ ctorTypes) (begun, k)
+      if (k.find? n).isSome then return (begun, k)
+      match declOf own ci with
+      | some d => return (begun, ← k.addDeclWithoutChecking d)
+      | none => return (begun, k)
 
 /-- A `module` file's imports, with their private parts, loaded once. -/
 initialize privateImports : IO.Ref (Option Environment) ← IO.mkRef none
