@@ -133,10 +133,92 @@ def fillEnv (env : Environment) : IO Environment := do
 theorems as axioms, and hides the bodies of some definitions. -/
 def readEnv : CoreM Environment := do fillEnv (← getEnv)
 
+/-- The constants added with `ci`, itself included: for an inductive type, a constructor or a
+recursor, the types defined together, their constructors and recursors. -/
+def addedWith (env : Environment) (recursors : NameMap NameSet) (ci : ConstantInfo) :
+    List ConstantInfo :=
+  let all := match ci with
+    | .inductInfo v => v.all
+    | .ctorInfo v => match env.find? v.induct with | some (.inductInfo i) => i.all | _ => []
+    | .recInfo v => v.all
+    | _ => []
+  if all.isEmpty then [ci] else all.flatMap fun n =>
+    let ctors := match env.find? n with | some (.inductInfo i) => i.ctors | _ => []
+    let recs := (recursors.get? n).map (·.toList) |>.getD []
+    (n :: ctors ++ recs).filterMap env.find?
+
+/-- The constants of `ci` and those added with it; of a theorem, its statement's alone unless
+`proof`. -/
+def usedBy (env : Environment) (recursors : NameMap NameSet) (ci : ConstantInfo) (proof : Bool) :
+    Array Name :=
+  match ci with
+  | .thmInfo v => if proof then v.type.getUsedConstants ++ v.value.getUsedConstants
+    else v.type.getUsedConstants
+  | _ => (addedWith env recursors ci).foldl (init := #[]) fun ns c =>
+      let ns := ns ++ c.type.getUsedConstants
+      match c with
+      | .recInfo v => v.rules.foldl (fun ns r => ns ++ r.rhs.getUsedConstants) ns
+      | c => match c.value? (allowOpaque := true) with
+        | some v => ns ++ v.getUsedConstants
+        | none => ns
+
+/-- The theorems that naming `aux` needs the proofs of. The translation cites a theorem by its proof
+in a definition, and by its statement anywhere else (protocol `spec/languages/lean4.md`,
+"Translation"), so these are the ones a definition uses. `whole` holds what is exported already. -/
+def proofsFor (env : Environment) (recursors : NameMap NameSet) (whole : NameHashSet) (aux : Name) :
+    NameSet := Id.run do
+  let mut proofs : NameSet := ({} : NameSet).insert aux
+  let mut seen : NameHashSet := {}
+  let mut todo : Array (Name × Bool) := #[(aux, true)]
+  while !todo.isEmpty do
+    let (n, proof) := todo.back!
+    todo := todo.pop
+    if whole.contains n then continue
+    let some ci := env.find? n | continue
+    let isThm := ci matches .thmInfo _
+    if isThm && proof then
+      if proofs.contains n && n != aux then continue
+      proofs := proofs.insert n
+    else
+      if seen.contains n then continue
+      for c in if isThm then [ci] else addedWith env recursors ci do seen := seen.insert c.name
+    for c in usedBy env recursors ci proof do todo := todo.push (c, !isThm)
+  return proofs
+
+/-- Exports the built-ins with all they lead to, which the translator makes the language from, then
+`aux` with what its goal's ID depends on: a theorem that is cited by its statement has the
+statement in place of its proof, so nothing of the proof is exported. The goal is the same as
+`LeanExport.dumpEnv`'s, from about a quarter of the lines on Mathlib. Only the goal: the
+constructions of those theorems are not theirs. -/
+partial def dumpGoal (env : Environment) (aux : Name) : IO Unit := do
+  let empty := (← mkEmptyEnvironment).toKernelEnv
+  let begun ← IO.mkRef ({} : NameHashSet)
+  LeanExport.M.run env do
+    LeanExport.initState env
+    LeanExport.dumpMetadata
+    for b in builtins do LeanExport.dumpConstant b
+    let recursors := (← get).recursorMap
+    let proofs := proofsFor env recursors (← get).visitedConstants aux
+    -- What a constant uses goes before it, so `dumpConstant` has only the constant left to write.
+    let rec go (n : Name) : LeanExport.M Unit := do
+      if (← get).visitedConstants.contains n || (← begun.get).contains n then return
+      let some ci := env.find? n | throw <| IO.userError s!"cronch: no constant {n}"
+      begun.modify fun s => (addedWith env recursors ci).foldl (·.insert ·.name) s
+      let proof := proofs.contains n
+      for c in usedBy env recursors ci proof do go c
+      match ci, proof with
+      | .thmInfo v, false =>
+        let .ok k := empty.addDeclWithoutChecking (.thmDecl { v with value := v.type })
+          | throw <| IO.userError s!"cronch: can't export the statement of {n}"
+        withReader (fun c => { c with env := .ofKernelEnv k }) (LeanExport.dumpConstant n)
+      | _, _ => LeanExport.dumpConstant n
+    modify ({ · with ignoreMissing := true })
+    go aux
+
 /-- The `lean4export` lines of a theorem named `aux` of type `spec` whose value is `value`, or
-`sorry`, with the built-ins and every constant they use. -/
-def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none) :
-    MetaM String := do
+`sorry`, with the built-ins and every constant they use: unless `whole`, by `dumpGoal`. -/
+def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none)
+    (whole := true) : MetaM String := do
   let value ← match value with | some v => pure v | none => mkSorry spec false
   -- A goal may be a type of data, such as `{ f : List Nat → List Nat // ... }`, whose
   -- construction is a program. It is still exported as a theorem, which translation makes a goal
@@ -151,7 +233,8 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
     -- Exporting all a Mathlib goal uses allocates a lot, which Lean counts as heartbeats; it isn't
     -- elaboration, so they are given back, or the next step of `cronch` runs out.
     let heartbeats ← IO.getNumHeartbeats
-    let (out, _) ← IO.FS.withIsolatedStreams (LeanExport.dumpEnv env (builtins ++ [aux]))
+    let (out, _) ← IO.FS.withIsolatedStreams <|
+      if whole then LeanExport.dumpEnv env (builtins ++ [aux]) else dumpGoal env aux
     IO.setNumHeartbeats heartbeats
     return out
 
@@ -174,12 +257,14 @@ def withTranslation [Monad m] [MonadFinally m] [MonadLiftT IO m] [MonadLiftT Met
 
 /-- What translating `spec` makes, which `k` is given: the goal's CID, the translator's summary,
 and the directory of the objects it wrote, which lasts until `k` returns. A theorem whose value is
-`sorry` alone has one goal, its own, which is also its hole. -/
+`sorry` alone has one goal, its own, which is also its hole. Unless `whole`, only what the goal links
+is made (`dumpGoal`): enough to name it and ask for it, not to compose an answer. -/
 def withGoal [Monad m] [MonadFinally m] [MonadLiftT IO m] [MonadLiftT MetaM m]
     (spec : Expr) (us : List Name)
-    (k : (goal : String) → (summary : Json) → (objects : System.FilePath) → m α) : m α := do
+    (k : (goal : String) → (summary : Json) → (objects : System.FilePath) → m α)
+    (whole := true) : m α := do
   let aux := `_cronch_goal
-  withTranslation (← liftM (exportSpec spec us aux)) fun summary objects => do
+  withTranslation (← liftM (exportSpec spec us aux (whole := whole))) fun summary objects => do
     match summary.getObjValD "refs" |>.getObjValD aux.toString with
     | .arr #[.str "value", _, .str g] => k g summary objects
     | r => liftM (m := MetaM) <|
