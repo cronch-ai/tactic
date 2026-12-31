@@ -156,6 +156,11 @@ project so it can't be committed. `CRONCH_KEY` names another file. The API key i
 not kept. From then on the helper signs every call; your Lean files and lakefile don't change.
 Search the node pays for is capped per account at $1 a day.
 
+An agent signed in to cronch.org's MCP server (https://mcp.cronch.org/mcp) logs in without an API
+key: `lake script run cronch/key` (or `cronch key`) makes the same signing key, unless there is
+one, and prints its public half, which the agent registers to its account with the MCP tool
+`register_key`.
+
 ## Test
 
 ```sh
