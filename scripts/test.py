@@ -44,11 +44,12 @@ and in a `module` file; the answer leaves out the proofs of theorems the file ca
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
-Fresh: the README's setup and example, in an empty folder with only the Lake dependency and none
-of the protocol's tools, builds, `grind` closing the goal unnamed.
+Fresh: the README's example, in an empty folder whose lakefile has only the README's one
+`[[require]]` and with none of the protocol's tools on PATH, builds, the build downloading them and
+`grind` closing the goal, named.
 
-Rebuilt: with the README's `[[input_dir]]` setup, a plain `lake build` closes a goal it built open
-once its answer is kept, replays when nothing changed, and opens it again when the answer goes.
+Rebuilt: with only that `[[require]]`, a plain `lake build` closes a goal it built open once its
+answer is kept, replays when nothing changed, and opens it again when the answer goes.
 
 python3 scripts/test.py  (after `lake build` and `cargo build --release` in helper/; it takes
 `leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
@@ -448,45 +449,44 @@ def kept():
 
 
 def fresh():
-    """The README's setup and example, in an empty folder with only the Lake dependency (by path,
-    for this checkout) and none of the protocol's tools on PATH: the build passes, `grind` closing
-    the goal unnamed."""
+    """The README's one `[[require]]` (by path, for this checkout) and example, in an empty folder
+    with none of the protocol's tools on PATH: the build downloads them, and names the goal
+    `grind` closes."""
     readme = (root / "README.md").read_text()
     example = re.search(r"```lean\n(.*?)```", readme, re.S).group(1)
-    require = re.search(r"```toml\n(\[\[require\]\].*?)```", readme, re.S).group(1)
-    require = re.sub(r'git = .*\nrev = .*\n', f'path = "{root}"\n', require)
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
         (t / "lakefile.toml").write_text(
-            f'name = "fresh"\ndefaultTargets = ["Fresh"]\n\n[[lean_lib]]\nname = "Fresh"\n\n{require}')
+            f'name = "fresh"\ndefaultTargets = ["Fresh"]\n\n[[lean_lib]]\nname = "Fresh"\n\n{require(readme)}')
         shutil.copy(root / "lean-toolchain", t)
         (t / "Fresh.lean").write_text(example)
         path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d != str(protocol))
         out = subprocess.run(["lake", "build"], capture_output=True, text=True, cwd=t,
                              env={**os.environ, "PATH": path})
-        yield "README example builds with no protocol tools", (
-            out.returncode == 0 and
-            "cronch: goal closed by `grind`, not named (`cronch-lean4-translate` is not installed)"
-            in out.stdout), out.stdout + out.stderr
+        yield "README example builds with only the require, and names its goal", (
+            out.returncode == 0 and re.search(r"cronch: goal bafy[a-z2-7]+ closed by bafy[a-z2-7]+, found by `grind`",
+                                              out.stdout)), out.stdout + out.stderr
+
+
+def require(readme):
+    """The README's `[[require]]`, by path for this checkout."""
+    found = re.search(r"```toml\n(\[\[require\]\].*?)```", readme, re.S).group(1)
+    return re.sub(r'git = .*\nrev = .*\n', f'path = "{root}"\n', found)
 
 
 REBUILT = "import Cronch\n\ntheorem comm (n m : Nat) : n + m = m + n := by cronch\n"
 
 
 def rebuilt():
-    """With the README's `[[input_dir]]` setup, a plain `lake build` sees a new answer: the file
-    built with its goal open is rebuilt and closed by the answer, a build with no change replays,
-    and removing the answer opens the goal again."""
+    """With only the README's `[[require]]`, a plain `lake build` sees a new answer: the file built
+    with its goal open is rebuilt and closed by the answer, a build with no change replays, and
+    removing the answer opens the goal again."""
     readme = (root / "README.md").read_text()
-    inputs = re.search(r"```toml\n(\[\[input_dir\]\].*?)```", readme, re.S).group(1)
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
         (t / "lakefile.toml").write_text(
-            f'name = "rebuilt"\ndefaultTargets = ["MyLib"]\n\n[[require]]\nname = "cronch"\n'
-            f'path = "{root}"\n\n{inputs}')
+            f'name = "rebuilt"\ndefaultTargets = ["MyLib"]\n\n[[lean_lib]]\nname = "MyLib"\n\n{require(readme)}')
         shutil.copy(root / "lean-toolchain", t)
-        (t / ".cronch/answers").mkdir(parents=True)
-        (t / ".cronch/answers/.keep").touch()
         (t / "MyLib.lean").write_text(
             REBUILT.replace("import Cronch\n", "import Cronch\nset_option cronch.quick false\n"))
         (t / "Keep.lean").write_text(REBUILT)

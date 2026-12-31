@@ -10,6 +10,7 @@ public import Cronch.Goal
 public import Cronch.Answer
 public import Cronch.Local
 public import Cronch.Quick
+public import Cronch.Tools
 
 public meta section
 
@@ -35,7 +36,10 @@ syntax (name := cronch) "cronch" (" [" ident,* "]")? : tactic
   -- it has a `maxHeartbeats` of its own, and the declaration's doesn't count it. Each quick
   -- tactic has its own limit too.
   let heartbeats ← IO.getNumHeartbeats
-  try withCurrHeartbeats (closeGoal hints) finally IO.setNumHeartbeats heartbeats
+  -- The tools the lakefile downloaded, unless the file names its own.
+  let o ← withTools (← getOptions)
+  try withOptions (fun _ => o) (withCurrHeartbeats (closeGoal hints))
+  finally IO.setNumHeartbeats heartbeats
 where closeGoal (hints : Array Name) : TacticM Unit := do
   let goal ← getMainGoal
   unless ← isProp (← goal.getType) do

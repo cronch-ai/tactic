@@ -92,34 +92,25 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.9.6"
+rev = "v0.11.0"
 ```
 
-That is all the example above needs. With none of the protocol's tools installed, `cronch` can't
-name a goal, so it acts as with `cronch.name` off, and `lake build` prints:
+That is all. The first `lake build` downloads, into the package's `.lake/`, the tools the tactic
+runs: the protocol's `cronch-lean4-translate` and `cronch-compose`, each checked against the SHA-256
+`protocol-release` pins, and this release's `cronch` helper, which asks the node from the editor.
+They are built for x86-64 Linux only. Elsewhere, or offline, `cronch` can't name a goal, so it acts
+as with `cronch.name` off, and `lake build` prints:
 
 ```
 cronch: goal closed by `grind`, not named (`cronch-lean4-translate` is not installed)
 ```
 
-Lake rebuilds a file when its source or its imports change, not when a new answer lands in
-`.cronch/answers/`: without more, the next `lake build` replays the old "open goal". To make the
-answers a build input, add to `lakefile.toml`, naming your own library:
+A tool on `PATH` or named with `set_option cronch.translate`, `cronch.compose` or `cronch.helper`
+is used where the download is missing; the option wins over both.
 
-```toml
-[[input_dir]]
-name = "cronch-answers"
-path = ".cronch/answers"
-
-[[lean_lib]]
-name = "MyLib"
-needs = ["cronch-answers"]
-```
-
-and make the directory, which Lake needs to exist: `mkdir -p .cronch/answers && touch
-.cronch/answers/.keep`. Then adding, changing or removing any answer rebuilds every file of
-`MyLib` on the next `lake build`, and a build with no change still replays. If you set
-`cronch.answers`, use the same path here.
+Answers in `.cronch/answers/` are a build input too: adding, changing or removing one rebuilds every
+file that imports `Cronch` on the next `lake build`, and a build with no change replays. If you set
+`cronch.answers` to another folder, Lake doesn't see it.
 
 The tactic has its own version. Each release has a `release.json` asset that says which protocol
 release it speaks, the one `protocol-release` pins, with each protocol asset's SHA-256:
@@ -128,12 +119,9 @@ release it speaks, the one `protocol-release` pins, with each protocol asset's S
 curl -fsSL https://github.com/cronch-ai/tactic/releases/latest/download/release.json | jq -r .protocol.version
 ```
 
-Its notes open with the same version. To name goals, keep answers and check a node's, the tactic
-runs two release assets of cronch-ai/protocol, at that version: `cronch-lean4-translate` and
-`cronch-compose`. Put them on `PATH`, or name them with `set_option cronch.translate` and
-`cronch.compose`. `scripts/protocol.sh` downloads and checks
-them. To ask a node, the editor also needs the helper: `cargo install --path helper` (or
-`cronch.helper`).
+Its notes open with the same version, and its `cronch-<version>-x86_64-linux` asset is the
+helper the lakefile downloads. `scripts/protocol.sh` downloads and checks the protocol's tools by
+hand.
 
 ### Log in
 
@@ -143,7 +131,8 @@ cronch.org's node answers only signed-in users. Log in once per machine:
 cronch login
 ```
 
-It asks for an API key: make one at https://cronch.org/app and paste it. The helper makes a
+(The helper the lakefile downloaded is `.lake/packages/cronch/.lake/protocol-<version>/cronch` in
+your project, `<version>` being the protocol's, as above.) It asks for an API key: make one at https://cronch.org/app and paste it. The helper makes a
 signing key on your machine, registers its public half to your account, and keeps the secret half
 in `%APPDATA%\cronch\key` on Windows, or `~/.config/cronch/key` (mode 600) elsewhere, outside any
 project so it can't be committed. `CRONCH_KEY` names another file. The API key is used once and
