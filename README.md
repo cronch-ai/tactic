@@ -106,6 +106,10 @@ git = "https://github.com/cronch-ai/tactic"
 rev = "v0.15.0"
 ```
 
+If the project already has a `lake-manifest.json`, run `lake update cronch` too, now and whenever you
+change `rev`. Without it, `lake build` stops because `cronch` isn't in the manifest, or keeps the
+version it had.
+
 That is all. The first `lake build` downloads, into the package's `.lake/`, the tools the tactic
 runs: the protocol's `cronch-lean4-translate` and `cronch-compose`, each checked against the SHA-256
 `protocol-release` pins, and this release's `cronch` helper, which asks the node from the editor.
