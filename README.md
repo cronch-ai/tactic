@@ -74,6 +74,9 @@ flowchart LR
   answer that adds an axiom is refused, and one the kernel rejects (a changed byte, another goal's
   answer) fails the build. One a node has just sent is dropped instead, and the goal stays open
   with a warning. The node is never trusted.
+- **Programs**: a goal can be a type of data, such as `{ f : Nat → Nat // ∀ n, f n * f n ≤ n ∧ n <
+  (f n + 1) * (f n + 1) }`, written `def isqrt : ... := by cronch`. Its answer is a program with
+  its proof, checked the same way (`tests/data/`).
 
 A constant the answer uses is the file's own where the translation names it and its type is the
 file's constant's type, renamed. The others go under `<declaration>.cronch.<CID>`. Translation
@@ -92,7 +95,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.11.0"
+rev = "v0.11.2"
 ```
 
 That is all. The first `lake build` downloads, into the package's `.lake/`, the tools the tactic

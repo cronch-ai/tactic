@@ -42,8 +42,6 @@ syntax (name := cronch) "cronch" (" [" ident,* "]")? : tactic
   finally IO.setNumHeartbeats heartbeats
 where closeGoal (hints : Array Name) : TacticM Unit := do
   let goal ← getMainGoal
-  unless ← isProp (← goal.getType) do
-    throwError "cronch: the goal is not a proposition"
   -- The goal with its hypotheses, closed: what is named, asked, proved, and left open.
   let (goal, spec) ← closedGoal goal
   let us := specLevelParams spec (← Term.getLevelNames).reverse
