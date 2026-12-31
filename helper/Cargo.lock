@@ -141,8 +141,8 @@ dependencies = [
 
 [[package]]
 name = "cronch-protocol"
-version = "0.16.18"
-source = "git+https://github.com/cronch-ai/protocol?tag=v0.16.18#30a147021fb6b921df0b147b78159409020abfc6"
+version = "0.17.0"
+source = "git+https://github.com/cronch-ai/protocol?tag=v0.17.0#63a632aa9459997eac0af18c5481a70c1729f96c"
 dependencies = [
  "ed25519-dalek",
  "ml-dsa",

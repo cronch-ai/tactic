@@ -162,7 +162,7 @@ def askOnly (goal : String) (objects dir first : System.FilePath) (summary : Jso
       let out ← IO.Process.output {
         cmd := compose
         args := #[Lean.versionString, Lean.githash, language, all.toString,
-          (tmp / "pairs").toString, (tmp / "formed").toString] }
+          (tmp / "pairs").toString, (tmp / "formed").toString, ← exportFormat] }
       if out.exitCode != 0 then throwError "cronch: {compose} failed: {out.stderr}"
       let answer ← IO.ofExcept (Json.parse out.stdout)
       let .ok formed := answer.getObjValAs? String "formed"

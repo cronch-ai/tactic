@@ -332,7 +332,8 @@ def addExported (exported : LeanExport.ExportedEnv) (need : NameSet) (f : Name �
         let ctors ← w.ctors.mapM fun k => do
           let some k' := exported.constMap[k]? | throwError "cronch: the answer's export lacks {k}"
           pure { name := f k, type := ty k' : Constructor }
-        pure { name := f t, type := renameExpr f w.type, ctors : InductiveType }
+        -- from Lean 4.38 `w` also says what a kernel worked out about it, and this one checks that
+        pure ({ w with name := f t, type := renameExpr f w.type, ctors } : InductiveType)
       addDecl <| .inductDecl v.levelParams v.numParams types v.isUnsafe
     | .ctorInfo _ | .recInfo _ => pure ()
     | .axiomInfo _ | .quotInfo _ =>
@@ -469,7 +470,7 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     let out ← IO.Process.output {
       cmd := compose
       args := #[Lean.versionString, Lean.githash, language, all.toString,
-        (tmp / "pairs").toString, (tmp / "formed").toString] }
+        (tmp / "pairs").toString, (tmp / "formed").toString, ← exportFormat] }
     if out.exitCode != 0 then
       throwError "cronch: {compose} failed: {out.stderr}"
     let lines := out.stdout.splitOn "\n" |>.filter (· ≠ "")

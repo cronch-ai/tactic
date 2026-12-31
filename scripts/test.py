@@ -99,6 +99,10 @@ def run(cmd, **kw):
     return out.stdout
 
 
+# The built-ins this Lean has: `leanexport` refuses a name it lacks.
+HAS = run(["lean", "--stdin"], input="import Lean\nrun_meta for n in [" + ", ".join(f"`{b}" for b in BUILTINS)
+          + "] do if (← Lean.getEnv).contains n then IO.println n").split()
+
 CLOSED = re.compile(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+)")
 
 
@@ -135,7 +139,7 @@ def translate(path, names, t):
     (t / "Test.lean").write_text(text)
     run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
     lib = pathlib.Path(run(["lean", "--print-libdir"]).strip())
-    export = run(["leanexport", "--export-mdata", "Test", "--", *BUILTINS, *names], cwd=t,
+    export = run(["leanexport", "--export-mdata", "Test", "--", *HAS, *names], cwd=t,
                  env={"LEAN_PATH": f".:{lib}", "PATH": os.environ["PATH"]})
     (t / "test.ndjson").write_text(export)
     return json.loads(run(["cronch-lean4-translate", "test.ndjson", "out"], cwd=t))
