@@ -128,11 +128,13 @@ hand.
 cronch.org's node answers only signed-in users. Log in once per machine:
 
 ```sh
-cronch login
+lake script run cronch/login
 ```
 
-(The helper the lakefile downloaded is `.lake/packages/cronch/.lake/protocol-<version>/cronch` in
-your project, `<version>` being the protocol's, as above.) It asks for an API key: make one at https://cronch.org/app and paste it. The helper makes a
+in your project: it runs the helper the lakefile downloaded (`cronch login`, with the helper on
+`PATH`, does the same).
+
+It asks for an API key: make one at https://cronch.org/app and paste it. The helper makes a
 signing key on your machine, registers its public half to your account, and keeps the secret half
 in `%APPDATA%\cronch\key` on Windows, or `~/.config/cronch/key` (mode 600) elsewhere, outside any
 project so it can't be committed. `CRONCH_KEY` names another file. The API key is used once and
