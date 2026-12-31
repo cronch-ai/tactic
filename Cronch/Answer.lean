@@ -378,8 +378,9 @@ def readName (s : String) : Name := match Json.parse s with
 it to the environment: each `(construction, goal)` of `dir/pairs` composed by `cronch-compose`
 into Lean declarations, renamed to the file's own constants where the translation names them,
 the others placed under `cronch` (and the declaration being elaborated), and added for the kernel
-to check. A cited goal is the theorem of its own pair, which comes before, or the file's own
-theorem when the file has the one the pair was made from. The constant that proves the goal, and
+to check. What `dir/from-file` names is translated from the file, as the goal is, and its objects
+and names are the answer's too. A cited goal is the theorem of its own pair, which comes before,
+or the file's own theorem when the file has the one the pair was made from. The constant that proves the goal, and
 the construction's CID. -/
 def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × String) := do
   let compose := cronch.compose.get (← getOptions)
@@ -389,7 +390,36 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
   let summary ← if ← refs.pathExists then
       pure <| Json.mkObj [("refs", ← IO.ofExcept (Json.parse (← IO.FS.readFile refs)))]
     else pure summary
+  -- What a kept answer leaves to the file (`saveAnswer`): translated from it, as the goal is, with
+  -- the names of what that makes, which the answer's own come before.
+  IO.FS.withTempDir fun fromFile => do
+  let stated ← do
+    let list := dir / "from-file"
+    if ← list.pathExists then
+      pure <| (← IO.FS.readFile list).splitOn "\n" |>.filter (· ≠ "") |>.map readName
+    else pure []
+  let fileRefs : List (Name × Json) ← if stated.isEmpty then pure [] else do
+    let lines ← Meta.MetaM.run' (exportFromFile stated)
+    Meta.MetaM.run' <| withTranslation lines fun summary made => do
+      for e in ← made.readDir do
+        IO.FS.writeBinFile (fromFile / e.fileName) (← IO.FS.readBinFile e.path)
+      return match (summary.getObjValD "refs").getObj? with
+        | .ok (m : Std.TreeMap.Raw String Json) =>
+          m.toList.map fun (n, r) => (fromFileName n.toName, r)
+        | .error _ => []
+  let summary := match (summary.getObjValD "refs").getObj? with
+    | .ok (m : Std.TreeMap.Raw String Json) =>
+      let own := m.toList.map fun (n, r) => (n.toName, r)
+      let ownNames : NameSet := own.foldl (·.insert ·.1) {}
+      Json.mkObj [("refs", Json.mkObj <| (own ++ fileRefs.filter (!ownNames.contains ·.1)).map
+        fun (n, r) => (n.toString, r))]
+    | .error _ => summary
   let mut names ← fileNames summary
+  -- The file's theorem for each goal its translation states, where several make one goal too.
+  for (n, r) in fileRefs do
+    if let .arr #[.str "value", _, .str g] := r then
+      if (← getEnv).contains n && !names.contains (Name.mkSimple g) then
+        names := names.insert (Name.mkSimple g) n
   let pairs := (← IO.FS.readFile (dir / "pairs")).splitOn "\n" |>.filter (· ≠ "")
   if pairs.isEmpty then throwError "cronch: {dir}/pairs is empty"
   -- A cited goal the file already proves, by a theorem the translation made the pair from, is not
@@ -430,9 +460,9 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     let mut names := skipped
     let all := tmp / "objects"
     IO.FS.createDirAll all
-    for d in [objects, dir] do
+    for d in [fromFile, objects, dir] do
       for e in ← d.readDir do
-        if !["pairs", "refs", "local"].contains e.fileName then
+        if !["pairs", "refs", "local", "from-file"].contains e.fileName then
           IO.FS.writeBinFile (all / e.fileName) (← IO.FS.readBinFile e.path)
     IO.FS.writeFile (tmp / "pairs") <|
       String.join (composed.toList.map fun (c, g) => s!"{c} {g}\n")

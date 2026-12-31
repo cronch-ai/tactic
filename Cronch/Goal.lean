@@ -291,6 +291,36 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
     IO.setNumHeartbeats heartbeats
     return out
 
+/-- The file's name of a constant `exportFromFile` exported: a theorem's is under
+`_cronch_from_file`. -/
+def fromFileName (n : Name) : Name := n.replacePrefix `_cronch_from_file .anonymous
+
+/-- The `lean4export` lines of the file's constants `names`, with the built-ins and every constant
+they use, a theorem's proof left out: in its place is a theorem of the same statement whose value
+is `sorry`, whose translation makes the same goal. What an answer's proof links to and the file
+has is translated from the file this way, not read from the answer (`saveAnswer`, `addAnswer`). A
+name the file lacks is skipped. -/
+def exportFromFile (names : List Name) : MetaM String := do
+  withoutModifyingEnv do
+    let env ← fillEnv (← getEnv)
+    let mut roots := #[]
+    for n in names do
+      match env.find? n with
+      | some (.thmInfo v) =>
+        let stub := `_cronch_from_file ++ n
+        let prop ← isProp v.type
+        let value ← mkSorry v.type false
+        withOptions (fun o => (warn.sorry.set o false) |> (debug.skipKernelTC.set · !prop)) do
+          addDecl <| .thmDecl { name := stub, levelParams := v.levelParams, type := v.type, value }
+        roots := roots.push stub
+      | some _ => roots := roots.push n
+      | none => pure ()
+    let env ← fillEnv (← getEnv)
+    let heartbeats ← IO.getNumHeartbeats
+    let (out, _) ← IO.FS.withIsolatedStreams (LeanExport.dumpEnv env (builtins ++ roots.toList))
+    IO.setNumHeartbeats heartbeats
+    return out
+
 /-- What translating the `lean4export` lines `lines` makes, which `k` is given: the translator's
 summary, and the directory of the objects it wrote, which lasts until `k` returns. -/
 def withTranslation [Monad m] [MonadFinally m] [MonadLiftT IO m] [MonadLiftT MetaM m]

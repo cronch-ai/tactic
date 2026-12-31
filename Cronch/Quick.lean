@@ -10,6 +10,7 @@ module
 public meta import Lean
 public meta import LeanExport.Parse
 public import Cronch.Goal
+public import Cronch.Answer
 
 public meta section
 
@@ -102,10 +103,12 @@ def quickProof (spec : Expr) (hints : Array Name := #[]) :
 /-- Writes `proof`, a proof of `spec` whose goal is `goal`, to `dir` as an answer: `pairs`, one
 `<construction> <goal>` line per theorem its translation cites, each after the theorems it uses
 and `goal`'s last; `refs`, the translator's names for the constants the answer's objects link, by
-which they are named back (`fileNames`); and every object the construction reaches that `objects`
-(the goal's own) lacks. A cited theorem the file can use is not followed into its proof: `addAnswer`
-takes the file's own for it, so its proof would be written and never read. Only its pair is kept,
-by which `addAnswer` finds the file's theorem. The construction that proves `goal`. -/
+which they are named back (`fileNames`); `from-file`, constants of the file whose translation
+makes the rest of what the construction reaches; and every object the construction reaches that
+neither `objects` (the goal's own) nor that translation has. A cited theorem the file can use is
+not followed into its proof: `addAnswer` takes the file's own for it. Of what the file has, only
+names are written: the next build translates it again, as it does the goal, and would never read
+it. The construction that proves `goal`. -/
 def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
     (objects dir : System.FilePath) : MetaM String := do
   let aux := `_cronch_goal
@@ -132,13 +135,14 @@ def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
     -- `rw [foo]`): the next build won't have it.
     let env ← getEnv
     let own := env.asyncPrefix?.getD .anonymous
+    let canUse (n : Name) : Bool :=
+      let onDemand := isReservedName env n && (env.getModuleIdxFor? n).isNone
+      n != aux && env.contains n && !onDemand &&
+        (own.isAnonymous || !own.isPrefixOf (privateToUserName n))
     let mut usable : Std.HashSet (String × String) := {}
     for n in exported.constOrder do
       if let some cg := pair n then
-        let onDemand := isReservedName env n && (env.getModuleIdxFor? n).isNone
-        if n != aux && env.contains n && !onDemand &&
-            (own.isAnonymous || !own.isPrefixOf (privateToUserName n)) then
-          usable := usable.insert cg
+        if canUse n then usable := usable.insert cg
     -- Only the theorems the construction reaches are cited: the others' answers would be checked
     -- for nothing. A usable one's proof is not followed.
     let links (o : String) : List String := match summary.getObjValD "objects" |>.getObjValD o with
@@ -153,24 +157,73 @@ def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
         reached := reached.insert o
         let proof := answers[o]?.toList.filter fun c => c != construction && !usable.contains (c, o)
         todo := links o ++ proof ++ todo
+    -- What the construction reaches that the next build translates from the file, as it does the
+    -- goal: the statement of each theorem it cites that the file can use, and each definition and
+    -- type of the file's it links. Only the names of a few are written (`from-file`), those whose
+    -- objects the others' don't reach; translated here the same way, the objects that makes are
+    -- left out, and so are their pairs and names, which the build gets from that translation.
+    let mut candidates : Array (Name × String) := #[]
+    let mut stated : Std.HashSet String := {}
+    for n in exported.constOrder do
+      match refs.getObjValD n.toString with
+      | .arr #[.str "value", .str c, .str g] =>
+        if usable.contains (c, g) && reached.contains g && !stated.contains g && canUse n then
+          candidates := candidates.push (n, g)
+          stated := stated.insert g
+      | .arr #[.str "def", .str h] | .arr #[.str "member", .str h, _] =>
+        if reached.contains h && canUse n then candidates := candidates.push (n, h)
+      | _ => pure ()
+    -- Each after what it uses: the last reach the most.
+    let mut fromFile : Array Name := #[]
+    let mut covered : Std.HashSet String := {}
+    for (n, o) in candidates.reverse do
+      unless covered.contains o do
+        fromFile := fromFile.push n
+        let mut next := [o]
+        while !next.isEmpty do
+          let x := next.head!
+          next := next.tail!
+          unless covered.contains x do
+            covered := covered.insert x
+            next := links x ++ next
+    let (made, fileRefs) ← if fromFile.isEmpty then pure ({}, {}) else
+      withTranslation (← exportFromFile fromFile.toList) fun summary made => do
+        let objs := (← made.readDir).foldl (·.insert ·.fileName) ({} : Std.HashSet String)
+        let named : Std.HashMap String Json := match summary.getObjValD "refs" |>.getObj? with
+          | .ok (m : Std.TreeMap.Raw String Json) => m.toList.foldl (init := {})
+              fun acc ((n : String), r) => acc.insert (fromFileName n.toName).toString r
+          | .error _ => {}
+        return (objs, named)
     let mut pairs : Array (String × String) := #[]
     for n in exported.constOrder do
       if let some (c, g) := pair n then
         if n != aux && answers[g]? == some c &&
-            (reached.contains c || (usable.contains (c, g) && reached.contains g)) then
+            ((reached.contains c && !(made.contains c && canUse n)) ||
+              (usable.contains (c, g) && reached.contains g && !made.contains g)) then
           pairs := pairs.push (c, g)
     pairs := pairs.push (construction, goal)
     IO.FS.createDirAll dir
     for e in ← out.readDir do
-      if reached.contains e.fileName && !(← (objects / e.fileName).pathExists) then
+      if reached.contains e.fileName && !made.contains e.fileName &&
+          !(← (objects / e.fileName).pathExists) then
         IO.FS.writeBinFile (dir / e.fileName) (← IO.FS.readBinFile e.path)
-    -- Only the names of objects the answer reaches: the rest name nothing it has.
-    let named : Json → Bool
-      | .arr xs => xs.any fun x => (x.getStr?.toOption.map reached.contains).getD false
+    unless fromFile.isEmpty do
+      IO.FS.writeFile (dir / "from-file") <| String.join (fromFile.toList.map (nameJson · ++ "\n"))
+    -- Only the names of objects the answer reaches, and that the build doesn't get from the file's
+    -- translation: the rest name nothing it has.
+    let named (n : String) : Json → Bool
+      | r@(.arr xs@#[.str "value", .str c, .str g]) =>
+        let fromFile := match fileRefs[n]? with
+          | some (.arr #[.str "value", _, .str g']) =>
+            fileRefs[n]? == some r || (g' == g && !reached.contains c)
+          | _ => false
+        !fromFile && xs.any fun x => (x.getStr?.toOption.map reached.contains).getD false
+      | r@(.arr xs) => fileRefs[n]? != some r &&
+        xs.any fun x => (x.getStr?.toOption.map reached.contains).getD false
       | _ => false
     let refs := match refs.getObj? with
       | .ok (m : Std.TreeMap.Raw String Json) =>
-        Json.mkObj (m.toList.filter fun (_, r) => named r)
+        Json.mkObj (m.toList.filter fun (n, r) => named n r)
       | .error _ => refs
     IO.FS.writeFile (dir / "refs") refs.compress
     IO.FS.writeFile (dir / "pairs") <| String.join (pairs.toList.map fun (c, g) => s!"{c} {g}\n")

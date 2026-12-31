@@ -40,7 +40,8 @@ doesn't mention (one of them a `let`'s value), are closed by quick tactics.
 
 Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose statement cites a goal
 two of Lean's theorems prove, is closed on the next build by the answer it kept, in a plain file
-and in a `module` file; the answer leaves out the proofs of theorems the file can use. The goal
+and in a `module` file; the answer is one object, the proof: what else it reaches the file has, so
+only its names are kept, and the next build translates it from the file. The goal
 of tests/KeptUnfolds.lean, whose proof unfolds a definition of the file, is closed on the next build
 too.
 
@@ -466,7 +467,7 @@ def unfold():
 
 def kept():
     """A kept `grind` answer closes its goal again on the next build, in a plain file and in a
-    `module` file, and leaves out the proofs of theorems the file has."""
+    `module` file, and holds the proof alone."""
     source = (root / "tests/Kept.lean").read_text()
     module = "module\n\npublic import Cronch\n\npublic section\n" + source.replace("import Cronch\n", "", 1)
     with tempfile.TemporaryDirectory() as t:
@@ -478,9 +479,12 @@ def kept():
             found = re.findall(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+), found by `grind`", first)
             yield f"{label}grind closes it and keeps the answer", len(found) == 1, first
             # Untrimmed, with the proofs of Lean's theorems it cites and theirs in turn: 3,409 files.
+            # With those proofs left out, 688. With what the file has left to the file, the proof alone.
             files = [f for d in kept_dir.iterdir() if d.is_dir() for f in d.iterdir()] if kept_dir.exists() else []
-            yield f"{label}the answer leaves out the proofs of theorems the file has", 0 < len(files) < 1000, \
-                f"{len(files)} files"
+            objects = [f for f in files if f.name.startswith("bafy")]
+            yield f"{label}the answer is the proof, and the names of what the file has", \
+                len(objects) == 1 and sum(f.stat().st_size for f in files) < 50_000, \
+                ", ".join(f"{f.name} {f.stat().st_size}" for f in files)
             out, ok = tactic(path, "cronch.quick=false", f"cronch.answers={kept_dir}")
             yield f"{label}the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out
         # A proof by `twice.eq_1`, which the next build doesn't have.
