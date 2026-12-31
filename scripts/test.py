@@ -215,7 +215,7 @@ def answers():
                         f"cronch.answers={t / 'signed-answers'}")
         stop(signed)
         yield "why a goal is open", (
-            OPEN.findall(out) == [goal] and f"{signed_url} answered `signed/v1:required`: it has no proof" in out
+            OPEN.findall(out) == [goal] and f"{signed_url} answered `signed/v1:required`: it answers only calls from a signed-in user" in out
         ), out
         # A node whose descriptor takes less than the goal's definitions: asked without them.
         small = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "store/out"), str(t / "summary.json"),

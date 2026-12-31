@@ -46,8 +46,7 @@ flowchart LR
 ```
 
 - **Asking** happens in the editor only (or with `set_option cronch.pull true`): the `cronch`
-  helper (`helper/`) sends the node `solve` of the goal, unsigned, which a node answers from its
-  store alone. The `solve` carries what the goal links that the node's languages don't reach,
+  helper (`helper/`) sends the node `solve` of the goal, signed with your login's key (below). The `solve` carries what the goal links that the node's languages don't reach,
   such as a definition of your file, so the node can read the goal and give it a page. If the
   node answers `missing`, it sends the `solve` once more with the objects listed and everything
   they reach. An answer comes with the objects it links, and any your machine still lacks are
@@ -135,6 +134,21 @@ runs two release assets of cronch-ai/protocol, at that version: `cronch-lean4-tr
 `cronch.compose`. `scripts/protocol.sh` downloads and checks
 them. To ask a node, the editor also needs the helper: `cargo install --path helper` (or
 `cronch.helper`).
+
+### Log in
+
+cronch.org's node answers only signed-in users. Log in once per machine:
+
+```sh
+cronch login
+```
+
+It asks for an API key: make one at https://cronch.org/app and paste it. The helper makes a
+signing key on your machine, registers its public half to your account, and keeps the secret half
+in `%APPDATA%\cronch\key` on Windows, or `~/.config/cronch/key` (mode 600) elsewhere, outside any
+project so it can't be committed. `CRONCH_KEY` names another file. The API key is used once and
+not kept. From then on the helper signs every call; your Lean files and lakefile don't change.
+Search the node pays for is capped per account at $1 a day.
 
 ## Test
 

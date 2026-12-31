@@ -29,6 +29,7 @@
 //! the answer with Lean's kernel before it uses it.
 
 use cronch_protocol::http::{Descriptor, WELL_KNOWN};
+use cronch_protocol::signed::{self, PerAlgorithm, SecretKey};
 use cronch_protocol::{accept, Call, Envelope, Goal, Hash, Object, Outcome, Payload, Reason, Solve};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [v] if v == "--version" => println!("cronch {}", env!("CARGO_PKG_VERSION")),
+        [cmd] if cmd == "login" => login(API),
+        [cmd, api] if cmd == "login" => login(api),
         [cmd, node, goal, objects, answer] if cmd == "answer" || cmd == "one" => {
             let goal = Hash::from_str(goal).unwrap_or_else(|_| fail(&format!("{goal} isn't a CID")));
             let mut asker = Asker {
@@ -49,6 +52,7 @@ fn main() {
                 pairs: Vec::new(),
                 descriptor: None,
                 cited: cmd == "answer",
+                key: read_key(),
             };
             match asker.answer(&goal) {
                 Ok(None) => {
@@ -61,6 +65,7 @@ fn main() {
         }
         _ => {
             eprintln!("usage: cronch answer <node URL> <goal> <objects dir> <answer dir>");
+            eprintln!("       cronch login [<API URL>]");
             exit(2);
         }
     }
@@ -81,6 +86,8 @@ struct Asker {
     descriptor: Option<(BTreeSet<Hash>, u64)>,
     /// Whether to ask for the goals an answer cites too: `answer`, not `one`.
     cited: bool,
+    /// The key that signs every call, from `cronch login`; none if the user hasn't logged in.
+    key: Option<SecretKey>,
 }
 
 impl Asker {
@@ -262,12 +269,15 @@ impl Asker {
         Object::decode(&bytes).map_err(|e| format!("{h}: {e:?}"))
     }
 
-    /// The node's answer to `call`, sent unsigned. The objects it carries are kept in `fetched`,
+    /// The node's answer to `call`, signed with the login's key if there is one. The objects it carries are kept in `fetched`,
     /// each under the CID of its bytes: `Envelope::decode` has refused any its result doesn't reach.
     fn call(&mut self, call: Call) -> Result<Outcome, String> {
         let mut nonce = [0u8; NONCE];
         getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-        let request = Envelope::new(nonce.to_vec(), Payload::Call(call));
+        let mut request = Envelope::new(nonce.to_vec(), Payload::Call(call));
+        if let Some(key) = &self.key {
+            signed::sign(&mut request, key, None, true).ok_or("couldn't sign the call")?;
+        }
         let mut reply = ureq::post(&self.node)
             .header("content-type", "application/cbor")
             .send(&request.encode()[..])
@@ -289,6 +299,104 @@ impl Asker {
         }
         Ok(outcome)
     }
+}
+
+/// Where `cronch login` registers the key by default.
+const API: &str = "https://api.cronch.org";
+
+/// The file holding the login's secret key: `$CRONCH_KEY`, or `cronch/key` in the user's config
+/// directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere). It is outside
+/// any project, so it can't be committed with one.
+fn key_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CRONCH_KEY") {
+        return Some(PathBuf::from(p));
+    }
+    let config = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("cronch").join("key"))
+}
+
+/// The login's secret key, written by `cronch login`: one line per algorithm, its name and its
+/// 32-byte seed in hex. None if there's no such file; a file that doesn't parse fails, since
+/// carrying on unsigned would get only `signed/v1:required`.
+fn read_key() -> Option<SecretKey> {
+    let path = key_path()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut seeds = BTreeMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let (name, hex) = line.split_once(' ').unwrap_or((line, ""));
+        let seed = unhex(hex.trim()).unwrap_or_else(|| fail(&format!("{}: bad seed for {name}", path.display())));
+        seeds.insert(name.to_string(), seed);
+    }
+    PerAlgorithm::new(seeds.get("ed25519").copied(), seeds.get("ml-dsa-65").copied())
+        .or_else(|| fail(&format!("{}: no key in it", path.display())))
+}
+
+fn unhex(s: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    if s.len() != 64 {
+        return None;
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `cronch login`: makes a key on this machine, unless there is one, and registers its public half
+/// to the user named by an API key from cronch.org/app (`POST /keys`), read from `$CRONCH_API_KEY`
+/// or the first line of standard input. The API key is used once and not kept. Logging in again
+/// registers the same key, which changes nothing.
+fn login(api: &str) {
+    let path = key_path().unwrap_or_else(|| fail("no config directory: set CRONCH_KEY to a file path"));
+    let key = read_key().unwrap_or_else(|| {
+        let mut ed25519 = [0u8; 32];
+        let mut ml_dsa_65 = [0u8; 32];
+        getrandom::fill(&mut ed25519).and_then(|_| getrandom::fill(&mut ml_dsa_65))
+            .unwrap_or_else(|e| fail(&e.to_string()));
+        let text = format!("ed25519 {}\nml-dsa-65 {}\n", hex(&ed25519), hex(&ml_dsa_65));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+        }
+        write_private(&path, text.as_bytes());
+        PerAlgorithm::new(Some(ed25519), Some(ml_dsa_65)).expect("two seeds")
+    });
+    let api_key = std::env::var("CRONCH_API_KEY").ok().filter(|k| !k.is_empty()).unwrap_or_else(|| {
+        eprintln!("Paste an API key from https://cronch.org/app, then press Enter:");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap_or_else(|e| fail(&e.to_string()));
+        line.trim().to_string()
+    });
+    let public = signed::public_key(&key).to_string();
+    let body = format!("{{\"key\":\"{public}\"}}");
+    let url = format!("{}/keys", api.trim_end_matches('/'));
+    match ureq::post(&url)
+        .header("authorization", &format!("Bearer {api_key}"))
+        .header("content-type", "application/json")
+        .send(body.as_bytes())
+    {
+        Ok(_) => println!("logged in: `by cronch` now signs its calls with the key in {}", path.display()),
+        Err(ureq::Error::StatusCode(401)) => fail("that API key wasn't accepted: make one at https://cronch.org/app"),
+        Err(ureq::Error::StatusCode(409)) => fail(&format!("another account holds the key in {}, or yours has 16 keys", path.display())),
+        Err(e) => fail(&format!("{url}: {e}")),
+    }
+}
+
+/// Writes `bytes` to `path`, readable only by its owner where the system has such modes.
+fn write_private(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    file.write_all(bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
 }
 
 /// The size of a request's nonce.
