@@ -60,3 +60,14 @@ lean_lib Cronch where
   precompileModules := true
   moreLinkArgs := #["-lLeanExport"]
   needs := #[answers, tools]
+
+/-- `lake script run cronch/login`: `cronch login` with the helper the lakefile downloaded, or else
+the one on `PATH`, for a project whose only `cronch` is the download. -/
+script login (args) do
+  let mut cmd := "cronch"
+  if let some pkg ← findPackageByName? `cronch then
+    let version := (← IO.FS.readFile (pkg.dir / "protocol-release")).splitOn "\n" |>.head!.trimAscii
+    let bin := pkg.dir / ".lake" / s!"protocol-{version}" / "cronch"
+    if ← bin.pathExists then cmd := bin.toString
+  let child ← IO.Process.spawn { cmd, args := #["login"] ++ args.toArray }
+  return (← child.wait)
