@@ -17,6 +17,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      created: ${{ steps.version.outputs.exists == 'false' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,3 +59,21 @@ jobs:
           python3 scripts/check_release.py --manifest > release.json
           gh release create "v${{ steps.version.outputs.version }}" release.json "cronch-${{ steps.version.outputs.version }}-x86_64-linux" --target "$GITHUB_SHA" --generate-notes \
             --notes "Speaks protocol [v$PROTOCOL](https://github.com/cronch-ai/protocol/releases/tag/v$PROTOCOL)."
+
+  # The release as a user installs it: an empty project with only the README's `[[require]]` at the
+  # new tag downloads the tools, names the example's goal, and logs in with the downloaded helper.
+  installed:
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Elan
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: python3 scripts/installed.py "v${{ needs.release.outputs.version }}"
