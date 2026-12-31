@@ -154,3 +154,8 @@ tactic must close `tests/Holes.lean`'s goal with its answer, asked and then offl
 changed answer; and `grind` must close `tests/Quick.lean`'s goal with no node, with the same
 construction the protocol's translator makes from that proof written by hand (the checks are
 listed at the top of `scripts/test.py`).
+
+Once a release is published, `python3 scripts/installed.py v<version>` installs it as a user does,
+with only the `[[require]]` above at that tag, and checks that the build downloads the tools and
+names the example's goal, and that `lake script run cronch/login` runs the downloaded helper. The
+release workflow runs it on every new release.
