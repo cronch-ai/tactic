@@ -44,7 +44,8 @@ of tests/KeptUnfolds.lean, whose proof unfolds a definition of the file, is clos
 too.
 
 Login: a node that answers only keys registered with it leaves tests/Holes.lean's goal open until
-`cronch login` registers this machine's key, then closes it.
+`cronch login` registers this machine's key, then closes it. A key file that can't be read is an
+error that names it, not a missing key.
 
 Data: a goal whose type is data, `{ f : Nat → Nat // spec f }` (tests/data/), is named; a program
 for it kept by hand closes it on the next build, checked by the kernel, which evaluates it, and
@@ -640,11 +641,11 @@ def login():
         url = node.stdout.readline().strip()
         key = t / "config/key"
 
-        def ask():
+        def ask(key=key):
             return tactic(holes, "cronch.pull=true", "cronch.quick=false", f"cronch.node={url}",
                           f"cronch.answers={t / 'answers'}", env={"CRONCH_KEY": str(key)})[0]
 
-        def log_in(api_key):
+        def log_in(api_key, key=key):
             return subprocess.run(["cronch", "login", url], capture_output=True, text=True, input=f"{api_key}\n",
                                   env={k: v for k, v in os.environ.items() if k != "CRONCH_API_KEY"} | {"CRONCH_KEY": str(key)})
 
@@ -659,6 +660,15 @@ def login():
         yield "logged in, with the key already made", got.returncode == 0 and key.read_text() == secret, got
         yield "the key is its owner's to read, and the API key isn't kept", (
             key.stat().st_mode & 0o777 == 0o600 and "test-api-key" not in secret), oct(key.stat().st_mode)
+        unreadable = t / "unreadable"
+        unreadable.write_bytes(b"\xff")
+        got = log_in("test-api-key", unreadable)
+        yield "a key file that isn't text: login says so and leaves it", (
+            got.returncode == 1 and f"{unreadable}: " in got.stderr and "File exists" not in got.stderr
+            and unreadable.read_bytes() == b"\xff"), got
+        out = ask(unreadable)
+        yield "a key file that isn't text: the goal is open, and says why", (
+            OPEN.findall(out) == [goal] and str(unreadable) in out and "signed/v1:required" not in out), out
         out = ask()
         stop(node)
         yield "logged in, the node's answer closes the goal", CLOSED.findall(out) == [(goal, construction)], out
