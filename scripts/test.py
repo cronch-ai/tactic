@@ -1,7 +1,7 @@
 """Checks `by cronch`, in two parts.
 
 Goals: for each tests/*.lean, the CIDs the tactic prints are the holes that translating the same
-file, with `revert_all; sorry` for each `cronch`, makes: every hypothesis is kept in the goal. A
+file, with `sorry` for each `cronch`, makes: every hypothesis is kept in the goal. A
 line `-- expect: <cid>` names a CID it must print.
 
 Answers: the protocol's reference node (tests/node.mjs) holds tests/store/TwoMulStep.lean, and
@@ -99,30 +99,16 @@ def is_goal(obj: bytes) -> bool:
     return obj[1:6] == b"dspec"
 
 
-# `revert_all`: every hypothesis reverted into the goal, as `revert` does. `by cronch`'s goal is
-# the hole of `revert_all; sorry`, so it keeps the hypotheses the conclusion doesn't mention.
-REVERT_ALL = """import Lean
-open Lean Elab Tactic in
-elab "revert_all" : tactic => liftMetaTactic fun g => do
-  let fvars := (← g.getDecl).lctx.foldl (init := #[]) fun acc d =>
-    if d.isImplementationDetail then acc else acc.push d.fvarId
-  let (_, g) ← g.revert fvars (preserveOrder := true) (clearAuxDeclsInsteadOfRevert := true)
-  return [g]
-"""
-
-
 def translate(path, names, t):
-    """The translator's summary of the file's theorems `names`, with `revert_all; sorry` for
-    `cronch`, and the objects, in `t/out`."""
+    """The translator's summary of the file's theorems `names`, with `sorry` for `cronch`, and the
+    objects, in `t/out`."""
     text = path.read_text()
-    # A `module` file imports only modules, and runs only `meta` code at elaboration.
-    text = text.replace("public import Cronch\n", REVERT_ALL.replace("import Lean", "public meta import Lean"))
-    text = text.replace("import Cronch\n", REVERT_ALL)
-    text = re.sub(r"\bcronch\b( \[[^\]]*\])?", "(revert_all; sorry)", text)
+    text = text.replace("public import Cronch\n", "").replace("import Cronch\n", "")
+    text = re.sub(r"\bcronch\b( \[[^\]]*\])?", "sorry", text)
     (t / "Test.lean").write_text(text)
     run(["lean", "-o", "Test.olean", "Test.lean"], cwd=t)
     lib = pathlib.Path(run(["lean", "--print-libdir"]).strip())
-    export = run(["leanexport", "Test", "--", *BUILTINS, *names], cwd=t,
+    export = run(["leanexport", "--export-mdata", "Test", "--", *BUILTINS, *names], cwd=t,
                  env={"LEAN_PATH": f".:{lib}", "PATH": os.environ["PATH"]})
     (t / "test.ndjson").write_text(export)
     return json.loads(run(["cronch-lean4-translate", "test.ndjson", "out"], cwd=t))
