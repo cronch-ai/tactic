@@ -98,10 +98,12 @@ def quickProof (spec : Expr) (hints : Array Name := #[]) :
   return none
 
 /-- Writes `proof`, a proof of `spec` whose goal is `goal`, to `dir` as an answer: `pairs`, one
-`<construction> <goal>` line per theorem its translation has, each after the theorems it uses
-and `goal`'s last; `refs`, the translator's names for the file's constants, by which the answer's
-constants are named back (`fileNames`); and every object `objects` (the goal's own) lacks. The
-construction that proves `goal`. -/
+`<construction> <goal>` line per theorem its translation cites, each after the theorems it uses
+and `goal`'s last; `refs`, the translator's names for the constants the answer's objects link, by
+which they are named back (`fileNames`); and every object the construction reaches that `objects`
+(the goal's own) lacks. A cited theorem the file can use is not followed into its proof: `addAnswer`
+takes the file's own for it, so its proof would be written and never read. Only its pair is kept,
+by which `addAnswer` finds the file's theorem. The construction that proves `goal`. -/
 def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
     (objects dir : System.FilePath) : MetaM String := do
   let aux := `_cronch_goal
@@ -121,8 +123,19 @@ def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
     for n in exported.constOrder do
       if let some (c, g) := pair n then
         if n != aux && !answers.contains g then answers := answers.insert g c
+    -- The pairs of theorems this file can use, by the same test as `addAnswer`'s: in a `module`
+    -- file, an import's private theorem is exported but not usable, so its proof is kept. Nor is a
+    -- theorem the proof itself added under the declaration (`fin_ite._proof_1_2`, private in a
+    -- `module` file): the next build won't have it.
+    let env ← getEnv
+    let own := env.asyncPrefix?.getD .anonymous
+    let mut usable : Std.HashSet (String × String) := {}
+    for n in exported.constOrder do
+      if let some cg := pair n then
+        if n != aux && env.contains n && (own.isAnonymous || !own.isPrefixOf (privateToUserName n)) then
+          usable := usable.insert cg
     -- Only the theorems the construction reaches are cited: the others' answers would be checked
-    -- for nothing.
+    -- for nothing. A usable one's proof is not followed.
     let links (o : String) : List String := match summary.getObjValD "objects" |>.getObjValD o with
       | .arr ls => ls.toList.filterMap (·.getStr?.toOption)
       | _ => []
@@ -133,16 +146,27 @@ def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
       todo := todo.tail!
       unless reached.contains o do
         reached := reached.insert o
-        todo := links o ++ (answers[o]?.toList.filter (· != construction)) ++ todo
+        let proof := answers[o]?.toList.filter fun c => c != construction && !usable.contains (c, o)
+        todo := links o ++ proof ++ todo
     let mut pairs : Array (String × String) := #[]
     for n in exported.constOrder do
       if let some (c, g) := pair n then
-        if n != aux && reached.contains c && answers[g]? == some c then pairs := pairs.push (c, g)
+        if n != aux && answers[g]? == some c &&
+            (reached.contains c || (usable.contains (c, g) && reached.contains g)) then
+          pairs := pairs.push (c, g)
     pairs := pairs.push (construction, goal)
     IO.FS.createDirAll dir
     for e in ← out.readDir do
-      unless ← (objects / e.fileName).pathExists do
+      if reached.contains e.fileName && !(← (objects / e.fileName).pathExists) then
         IO.FS.writeBinFile (dir / e.fileName) (← IO.FS.readBinFile e.path)
+    -- Only the names of objects the answer reaches: the rest name nothing it has.
+    let named : Json → Bool
+      | .arr xs => xs.any fun x => (x.getStr?.toOption.map reached.contains).getD false
+      | _ => false
+    let refs := match refs.getObj? with
+      | .ok (m : Std.TreeMap.Raw String Json) =>
+        Json.mkObj (m.toList.filter fun (_, r) => named r)
+      | .error _ => refs
     IO.FS.writeFile (dir / "refs") refs.compress
     IO.FS.writeFile (dir / "pairs") <| String.join (pairs.toList.map fun (c, g) => s!"{c} {g}\n")
     return construction
