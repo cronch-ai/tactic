@@ -39,7 +39,9 @@ doesn't mention (one of them a `let`'s value), are closed by quick tactics.
 
 Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose statement cites a goal
 two of Lean's theorems prove, is closed on the next build by the answer it kept, in a plain file
-and in a `module` file; the answer leaves out the proofs of theorems the file can use.
+and in a `module` file; the answer leaves out the proofs of theorems the file can use. The goal
+of tests/KeptUnfolds.lean, whose proof unfolds a definition of the file, is closed on the next build
+too.
 
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
@@ -446,6 +448,13 @@ def kept():
                 f"{len(files)} files"
             out, ok = tactic(path, "cronch.quick=false", f"cronch.answers={kept_dir}")
             yield f"{label}the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out
+        # A proof by `twice.eq_1`, which the next build doesn't have.
+        unfolds, kept_dir = root / "tests/KeptUnfolds.lean", pathlib.Path(t) / "answers-unfolds"
+        first, _ = tactic(unfolds, f"cronch.answers={kept_dir}")
+        found = re.findall(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+), found by", first)
+        yield "a proof that unfolds a definition of the file is kept", len(found) == 1, first
+        out, ok = tactic(unfolds, "cronch.quick=false", f"cronch.answers={kept_dir}")
+        yield "the next build closes it too", ok and CLOSED.findall(out) == found, out
 
 
 def fresh():
