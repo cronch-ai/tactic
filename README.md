@@ -76,7 +76,10 @@ flowchart LR
   with a warning. The node is never trusted.
 - **Programs**: a goal can be a type of data, such as `{ f : Nat → Nat // ∀ n, f n * f n ≤ n ∧ n <
   (f n + 1) * (f n + 1) }`, written `def isqrt : ... := by cronch`. Its answer is a program with
-  its proof, checked the same way (`tests/data/`).
+  its proof, checked the same way, and compiled, so `#eval isqrt.val 99` runs it (`tests/data/`).
+  A new recursive function arrives in kernel form, as `List.brecOn`, which Lean's compiler doesn't
+  compile; the recursors it uses are given code first, as Mathlib's `compile_inductive%` does
+  (`Cronch/Compile.lean`), so it runs too. The kernel never reads that code.
 
 A constant the answer uses is the file's own where the translation names it and its type is the
 file's constant's type, renamed. The others go under `<declaration>.cronch.<CID>`. Translation
@@ -95,7 +98,7 @@ In your `lakefile.toml`:
 [[require]]
 name = "cronch"
 git = "https://github.com/cronch-ai/tactic"
-rev = "v0.11.2"
+rev = "v0.11.3"
 ```
 
 That is all. The first `lake build` downloads, into the package's `.lake/`, the tools the tactic
