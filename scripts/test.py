@@ -38,7 +38,8 @@ Hypotheses: tests/Hypotheses.lean's goals, each true only with a hypothesis its 
 doesn't mention (one of them a `let`'s value), are closed by quick tactics.
 
 Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose statement cites a goal
-two of Lean's theorems prove, is closed on the next build by the answer it kept.
+two of Lean's theorems prove, is closed on the next build by the answer it kept, in a plain file
+and in a `module` file; the answer leaves out the proofs of theorems the file can use.
 
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
@@ -440,15 +441,24 @@ def unfold():
 
 
 def kept():
-    """A kept `grind` answer closes its goal again on the next build."""
-    path = root / "tests/Kept.lean"
+    """A kept `grind` answer closes its goal again on the next build, in a plain file and in a
+    `module` file, and leaves out the proofs of theorems the file has."""
+    source = (root / "tests/Kept.lean").read_text()
+    module = "module\n\npublic import Cronch\n\npublic section\n" + source.replace("import Cronch\n", "", 1)
     with tempfile.TemporaryDirectory() as t:
-        kept_dir = pathlib.Path(t) / "answers"
-        first, _ = tactic(path, f"cronch.answers={kept_dir}")
-        found = re.findall(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+), found by `grind`", first)
-        yield "grind closes it and keeps the answer", len(found) == 1, first
-        out, ok = tactic(path, "cronch.quick=false", f"cronch.answers={kept_dir}")
-        yield "the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out
+        for label, text in [("", source), ("module: ", module)]:
+            path = pathlib.Path(t) / ("KeptModule.lean" if label else "Kept.lean")
+            path.write_text(text)
+            kept_dir = pathlib.Path(t) / f"answers{len(label)}"
+            first, _ = tactic(path, f"cronch.answers={kept_dir}")
+            found = re.findall(r"cronch: goal (bafy[a-z2-7]+) closed by (bafy[a-z2-7]+), found by `grind`", first)
+            yield f"{label}grind closes it and keeps the answer", len(found) == 1, first
+            # Untrimmed, with the proofs of Lean's theorems it cites and theirs in turn: 3,409 files.
+            files = [f for d in kept_dir.iterdir() if d.is_dir() for f in d.iterdir()] if kept_dir.exists() else []
+            yield f"{label}the answer leaves out the proofs of theorems the file has", 0 < len(files) < 1000, \
+                f"{len(files)} files"
+            out, ok = tactic(path, "cronch.quick=false", f"cronch.answers={kept_dir}")
+            yield f"{label}the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out
 
 
 def fresh():
