@@ -44,7 +44,9 @@ of tests/KeptUnfolds.lean, whose proof unfolds a definition of the file, is clos
 too.
 
 Data: a goal whose type is data, `{ f : Nat → Nat // spec f }` (tests/data/), is named; a program
-for it kept by hand closes it on the next build, checked by the kernel, which evaluates it.
+for it kept by hand closes it on the next build, checked by the kernel, which evaluates it, and
+it runs with `#eval`. A node that holds three tools found elsewhere (tests/store/Dedup.lean), each a new recursive
+function, closes tests/data/Wish.lean's goals, asked and then kept, and each runs with `#eval`.
 
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
@@ -538,8 +540,32 @@ def data():
         kept = re.findall(r"keep_answer: kept (bafy[a-z2-7]+) for (bafy[a-z2-7]+)", out)
         yield "a program is kept as a data goal's answer", ok and len(kept) == 1, out
         out, ok = tactic(root / "tests/data/Tool.lean", "cronch.quick=false", f"cronch.answers={kept_dir}")
-        yield "the next build closes the goal with it, and the kernel evaluates it", \
-            ok and bool(kept) and CLOSED.findall(out) == [kept[0][::-1]] and "error" not in out, out
+        yield "the next build closes the goal with it, the kernel evaluates it, and it runs", \
+            ok and bool(kept) and CLOSED.findall(out) == [kept[0][::-1]] and "error" not in out \
+            and out.endswith("\n9\n"), out
+        # Tools a node holds, new recursive functions found elsewhere (tests/store/Dedup.lean), asked
+        # for by type alone: they arrive in kernel form, and run.
+        store = pathlib.Path(t) / "store"
+        store.mkdir()
+        tools = ["myDedup", "mySum", "myTri"]
+        summary = translate(root / "tests/store/Dedup.lean", tools, store)
+        held = sorted((summary["refs"][n][2], summary["refs"][n][1]) for n in tools)
+        (pathlib.Path(t) / "dedup.json").write_text(json.dumps(summary))
+        node_dir = protocol / "node"
+        if not (node_dir / "node_modules/cronch-protocol").exists():
+            run(["npm", "install", "--silent", "--prefix", str(node_dir), str(protocol / "cronch-protocol.tgz")])
+        shutil.copy(root / "tests/node.mjs", node_dir / "node.mjs")
+        node = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(store / "out"), str(pathlib.Path(t) / "dedup.json")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        url = node.stdout.readline().strip()
+        wish = root / "tests/data/Wish.lean"
+        ran = "[3, 2, 1]\n10\n100\n4999950000\n500500\n"
+        for how, options in [("asked", ["cronch.pull=true", f"cronch.node={url}"]), ("kept", [])]:
+            out, ok = tactic(wish, "cronch.quick=false", f"cronch.answers={pathlib.Path(t) / 'wished'}", *options)
+            closed = sorted(CLOSED.findall(out))
+            yield f"recursive programs a node found, {how}, close their goals and run", \
+                ok and closed == held and out.endswith(ran) and "not compiled" not in out, out
+        stop(node)
 
 
 def main():
