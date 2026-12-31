@@ -126,13 +126,16 @@ def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
     -- The pairs of theorems this file can use, by the same test as `addAnswer`'s: in a `module`
     -- file, an import's private theorem is exported but not usable, so its proof is kept. Nor is a
     -- theorem the proof itself added under the declaration (`fin_ite._proof_1_2`, private in a
-    -- `module` file): the next build won't have it.
+    -- `module` file), or one that Lean made in this file when a proof asked for it (`foo.eq_1`, by
+    -- `rw [foo]`): the next build won't have it.
     let env ← getEnv
     let own := env.asyncPrefix?.getD .anonymous
     let mut usable : Std.HashSet (String × String) := {}
     for n in exported.constOrder do
       if let some cg := pair n then
-        if n != aux && env.contains n && (own.isAnonymous || !own.isPrefixOf (privateToUserName n)) then
+        let onDemand := isReservedName env n && (env.getModuleIdxFor? n).isNone
+        if n != aux && env.contains n && !onDemand &&
+            (own.isAnonymous || !own.isPrefixOf (privateToUserName n)) then
           usable := usable.insert cg
     -- Only the theorems the construction reaches are cited: the others' answers would be checked
     -- for nothing. A usable one's proof is not followed.
