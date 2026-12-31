@@ -70,9 +70,10 @@ def ask (goal : String) (objects dir : System.FilePath) (mode := "answer") :
   if out.stdout.startsWith "answered " then return none
   let reason := out.stdout.trimAscii.toString
   let said := s!"\n{node} answered `{reason}`"
-  -- signed/v1, Section 7: the node wants a signed call, and the helper's are unsigned.
+  -- signed/v1, Section 7: the node answers only signed calls, and the helper signs only once the
+  -- user has run `cronch login`, or with a key the node doesn't know.
   if reason == "signed/v1:required" then
-    return some s!"{said}: it has no proof to send, and searches for one only when a call is signed"
+    return some s!"{said}: it answers only calls from a signed-in user. Run `cronch login` once"
   return some said
 
 /-- The constants of the goal's translation, by the names composition gives them (protocol
