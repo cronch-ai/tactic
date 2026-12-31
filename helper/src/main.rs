@@ -15,7 +15,8 @@
 //! numbers links 4 MB of definitions, and a node that has its answer needs none of them. If the node answers with a construction, the goals
 //! that construction cites are solved the same way, and so on. An answer may carry the objects its
 //! construction reaches (protocol `core.md`, Section 6.1), and every object they reach that neither
-//! an answer carried nor `<objects dir>` has is fetched by its CID. Then `<answer dir>` is written, all at once:
+//! an answer carried nor `<objects dir>` has is fetched by its CID, one level of links at a time, up to
+//! 8 fetches at once. Then `<answer dir>` is written, all at once:
 //!
 //! - `pairs`: one line `<construction> <goal>` per goal, a cited goal's line before the lines of
 //!   the goals that cite it, `<goal>`'s line last (the pairs file of `cronch-compose`);
@@ -35,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,7 +49,12 @@ fn main() {
             let goal = Hash::from_str(goal).unwrap_or_else(|_| fail(&format!("{goal} isn't a CID")));
             let mut asker = Asker {
                 node: node.clone(),
-                http: ureq::Agent::new_with_defaults(),
+                // Room for every `fetch_many` connection to stay open for the next level: the
+                // default keeps 3, so the rest would each start with a new TLS handshake (~0.3 s).
+                http: ureq::Agent::config_builder()
+                    .max_idle_connections_per_host(FETCHES_AT_ONCE)
+                    .build()
+                    .into(),
                 local: PathBuf::from(objects),
                 fetched: BTreeMap::new(),
                 answered: BTreeSet::new(),
@@ -131,6 +138,7 @@ impl Asker {
         let c = Hash::of(&bytes);
         self.fetched.insert(c, bytes);
         let links = if self.cited { construction.links() } else { Vec::new().into_iter().collect() };
+        self.fetch_many(&links)?;
         for link in links {
             if let Object::Goal(_) = self.object(&link)? {
                 if let Some(why) = self.answer(&link)? {
@@ -145,7 +153,9 @@ impl Asker {
 
     /// The node's answer to a `solve` of `goal` carrying `objects`.
     fn solve(&mut self, h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Outcome, String> {
-        self.call(solve_call(h, goal, objects)?)
+        let (outcome, carried) = self.call(solve_call(h, goal, objects)?)?;
+        self.keep(carried);
+        Ok(outcome)
     }
 
     /// Whether the node takes a message as large as a `solve` of `goal` carrying `objects`.
@@ -241,16 +251,68 @@ impl Asker {
         self.descriptor.as_ref().expect("read above")
     }
 
-    /// Fetches every object `from` reaches that is neither local nor fetched yet.
+    /// Fetches every object `from` reaches that is neither local nor fetched yet, one level of links
+    /// at a time, each level with `fetch_many`.
     fn reach(&mut self, from: &Object) -> Result<(), String> {
-        let mut todo = from.links();
         let mut seen = BTreeSet::new();
-        while let Some(h) = todo.pop() {
-            if seen.insert(h) {
-                todo.extend(self.object(&h)?.links());
+        let mut level: BTreeSet<Hash> = from.links().into_iter().collect();
+        while !level.is_empty() {
+            self.fetch_many(&level)?;
+            seen.extend(level.iter().copied());
+            let mut next = BTreeSet::new();
+            for h in &level {
+                next.extend(self.object(h)?.links().into_iter().filter(|l| !seen.contains(l)));
             }
+            level = next;
         }
         Ok(())
+    }
+
+    /// Fetches each of `hashes` that is neither local nor fetched yet, up to `FETCHES_AT_ONCE` calls
+    /// at a time, all on `http`'s connections. Every fetch goes through here: one round trip is
+    /// ~0.1 s, and a stored answer links ~25 objects, ~3 s one after another. An error is the first
+    /// failed fetch's, in `hashes`' order.
+    fn fetch_many<'a>(&mut self, hashes: impl IntoIterator<Item = &'a Hash>) -> Result<(), String> {
+        let mut todo = Vec::new();
+        for h in hashes {
+            if !self.fetched.contains_key(h) && self.local(h)?.is_none() && !todo.contains(h) {
+                todo.push(*h);
+            }
+        }
+        let next = AtomicUsize::new(0);
+        let this = &*self;
+        let mut done: Vec<_> = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..FETCHES_AT_ONCE.min(todo.len()))
+                .map(|_| s.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(h) = todo.get(i) else { return done };
+                        done.push((i, this.call(Call::Fetch(*h))));
+                    }
+                }))
+                .collect();
+            workers.into_iter().flat_map(|w| w.join().expect("a fetch doesn't panic")).collect()
+        });
+        done.sort_by_key(|(i, _)| *i);
+        for (i, result) in done {
+            let h = todo[i];
+            let (outcome, carried) = result?;
+            self.keep(carried);
+            let Outcome::Object(o) = outcome else {
+                return Err(format!("the node doesn't serve {h}, which its answer links"));
+            };
+            self.fetched.insert(h, o.encode());
+        }
+        Ok(())
+    }
+
+    /// Keeps `objects`, each under the CID of its bytes.
+    fn keep(&mut self, objects: Vec<Object>) {
+        for object in objects {
+            let bytes = object.encode();
+            self.fetched.insert(Hash::of(&bytes), bytes);
+        }
     }
 
     /// The object `h`: local, fetched already, or fetched now.
@@ -258,26 +320,17 @@ impl Asker {
         if let Some(o) = self.local(h)? {
             return Ok(o);
         }
-        let bytes = match self.fetched.get(h) {
-            Some(b) => b.clone(),
-            None => {
-                let Outcome::Object(o) = self.call(Call::Fetch(*h))? else {
-                    return Err(format!("the node doesn't serve {h}, which its answer links"));
-                };
-                let b = o.encode();
-                self.fetched.insert(*h, b.clone());
-                b
-            }
-        };
-        if Hash::of(&bytes) != *h {
+        self.fetch_many([h])?;
+        let bytes = &self.fetched[h];
+        if Hash::of(bytes) != *h {
             return Err(format!("the object given for {h} is another object"));
         }
-        Object::decode(&bytes).map_err(|e| format!("{h}: {e:?}"))
+        Object::decode(bytes).map_err(|e| format!("{h}: {e:?}"))
     }
 
-    /// The node's answer to `call`, signed with the login's key if there is one. The objects it carries are kept in `fetched`,
-    /// each under the CID of its bytes: `Envelope::decode` has refused any its result doesn't reach.
-    fn call(&mut self, call: Call) -> Result<Outcome, String> {
+    /// The node's answer to `call`, signed with the login's key if there is one, and the objects
+    /// the response carries: `Envelope::decode` has refused any its result doesn't reach.
+    fn call(&self, call: Call) -> Result<(Outcome, Vec<Object>), String> {
         let mut nonce = [0u8; NONCE];
         getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
         let mut request = Envelope::new(nonce.to_vec(), Payload::Call(call));
@@ -299,11 +352,7 @@ impl Asker {
         let outcome = accept(&request, &response)
             .cloned()
             .map_err(|m| format!("{} answered another call ({m:?})", self.node))?;
-        for object in response.objects() {
-            let bytes = object.encode();
-            self.fetched.insert(Hash::of(&bytes), bytes);
-        }
-        Ok(outcome)
+        Ok((outcome, response.objects().to_vec()))
     }
 }
 
@@ -421,6 +470,9 @@ fn write_private(path: &Path, bytes: &[u8]) {
 
 /// The size of a request's nonce.
 const NONCE: usize = 16;
+
+/// How many fetches `fetch_many` runs at once.
+const FETCHES_AT_ONCE: usize = 8;
 
 /// A `solve` of `goal`, whose hash is `h`, carrying `objects`.
 fn solve_call(h: &Hash, goal: &Goal, objects: Vec<Object>) -> Result<Call, String> {
