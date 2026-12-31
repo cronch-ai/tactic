@@ -2,7 +2,7 @@ import Lake
 open Lake DSL System
 
 package cronch where
-  version := v!"0.11.1"
+  version := v!"0.11.2"
 
 /-- The answers of the project that uses `by cronch` (`.cronch/answers` in the workspace's root
 folder), as a build input: adding, changing or removing an answer rebuilds every file that imports
