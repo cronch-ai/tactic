@@ -186,11 +186,11 @@ def proofsFor (env : Environment) (recursors : NameMap NameSet) (whole : NameHas
   return proofs
 
 /-- Exports the built-ins with all they lead to, which the translator makes the language from, then
-`aux` with what its goal's ID depends on: a theorem that is cited by its statement has the
+each of `auxes` with what its goal's ID depends on: a theorem that is cited by its statement has the
 statement in place of its proof, so nothing of the proof is exported. The goal is the same as
 `LeanExport.dumpEnv`'s, from about a quarter of the lines on Mathlib. Only the goal: the
 constructions of those theorems are not theirs. -/
-partial def dumpGoal (env : Environment) (aux : Name) : IO Unit := do
+partial def dumpGoals (env : Environment) (auxes : List Name) : IO Unit := do
   let empty := (← mkEmptyEnvironment).toKernelEnv
   let begun ← IO.mkRef ({} : NameHashSet)
   LeanExport.M.run env do
@@ -198,7 +198,9 @@ partial def dumpGoal (env : Environment) (aux : Name) : IO Unit := do
     LeanExport.dumpMetadata
     for b in builtins do LeanExport.dumpConstant b
     let recursors := (← get).recursorMap
-    let proofs := proofsFor env recursors (← get).visitedConstants aux
+    let whole := (← get).visitedConstants
+    let proofs : NameSet := auxes.foldl (init := {}) fun ps aux =>
+      (proofsFor env recursors whole aux).foldl (init := ps) NameSet.insert
     -- What a constant uses goes before it, so `dumpConstant` has only the constant left to write.
     let rec go (n : Name) : LeanExport.M Unit := do
       if (← get).visitedConstants.contains n || (← begun.get).contains n then return
@@ -213,7 +215,10 @@ partial def dumpGoal (env : Environment) (aux : Name) : IO Unit := do
         withReader (fun c => { c with env := .ofKernelEnv k }) (LeanExport.dumpConstant n)
       | _, _ => LeanExport.dumpConstant n
     modify ({ · with ignoreMissing := true })
-    go aux
+    for aux in auxes do go aux
+
+/-- `dumpGoals` of `aux` alone. -/
+def dumpGoal (env : Environment) (aux : Name) : IO Unit := dumpGoals env [aux]
 
 /-- `dumpGoal` in this process, which imports what a `module` file does but is none, so it sees their
 private parts: run by `dumpGoalApart`, with the file's own constants in the file `CRONCH_OWN`.
@@ -295,11 +300,11 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
 `_cronch_from_file`. -/
 def fromFileName (n : Name) : Name := n.replacePrefix `_cronch_from_file .anonymous
 
-/-- The `lean4export` lines of the file's constants `names`, with the built-ins and every constant
-they use, a theorem's proof left out: in its place is a theorem of the same statement whose value
-is `sorry`, whose translation makes the same goal. What an answer's proof links to and the file
-has is translated from the file this way, not read from the answer (`saveAnswer`, `addAnswer`). A
-name the file lacks is skipped. -/
+/-- The `lean4export` lines of the file's constants `names`, with the built-ins and what their
+objects depend on (`dumpGoals`), a theorem's proof left out: in its place is a theorem of the same
+statement whose value is `sorry`, whose translation makes the same goal. What an answer's proof
+links to and the file has is translated from the file this way, not read from the answer
+(`saveAnswer`, `addAnswer`). A name the file lacks is skipped. -/
 def exportFromFile (names : List Name) : MetaM String := do
   withoutModifyingEnv do
     let env ← fillEnv (← getEnv)
@@ -317,7 +322,7 @@ def exportFromFile (names : List Name) : MetaM String := do
       | none => pure ()
     let env ← fillEnv (← getEnv)
     let heartbeats ← IO.getNumHeartbeats
-    let (out, _) ← IO.FS.withIsolatedStreams (LeanExport.dumpEnv env (builtins ++ roots.toList))
+    let (out, _) ← IO.FS.withIsolatedStreams (dumpGoals env roots.toList)
     IO.setNumHeartbeats heartbeats
     return out
 

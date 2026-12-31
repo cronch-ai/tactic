@@ -103,7 +103,11 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     -- with everything the goal uses, exported after this.
     -- Why the node has no answer, if it was asked and has none.
     let refused ← IO.mkRef (none : Option String)
-    let done ← withGoal spec us (whole := false) fun cid _ objects => do
+    let done ← withGoal spec us (whole := false) fun cid summary objects => do
+      -- A kept answer that leaves the rest to the file needs nothing more of the goal's.
+      if ← (answers / cid / "from-file").pathExists then
+        useAnswer cid objects summary (answers / cid) m!""
+        return true
       if ← (answers / cid).pathExists then return false
       if ← mayAsk then
         let some why ← ask cid objects first "one" | return false
