@@ -15,7 +15,8 @@ node that holds tests/store/TwoMulSelf.lean's proof and none of the library's, i
 tests/Local.lean's goal, each library lemma the proof cites being the file's own; without the
 proof of a lemma neither has, the goal stays open and the warning states that lemma. A `module`
 file (tests/module/Answers.lean) does the same, and closes a goal whose proof cites a theorem the
-library keeps private. Of two
+library keeps private. A lemma that unfolds a definition of the file, such as `twice.eq_1`, is the
+file's own too (tests/match/Unfolds.lean). Of two
 theorems that differ only in which of two structures of one type they are about, or of two that
 differ only by name, or in the order of their universes (tests/match/Alike.lean), each is found for
 its own statement; and one is found for a statement that names a definition's twin. Asked about
@@ -297,6 +298,24 @@ def answers():
         ), kept_lemmas.read_text() if kept_lemmas.exists() else "no local"
         out, _ = tactic(module, "cronch.quick=false", f"cronch.answers={t / 'module-answers'}")
         yield "a module file's answers, offline", CLOSED.findall(out) == closed_both and "sorryAx" not in out, out
+        # A node that holds only a proof by `rw [twice]`: it cites `twice.eq_1`, which the file has once
+        # Lean is asked for it.
+        (t / "unfolds").mkdir()
+        unfolds = translate(root / "tests/store/Unfolds.lean", ["twice_add_zero"], t / "unfolds")["refs"]
+        (t / "unfolds.json").write_text(json.dumps({"refs": {"twice_add_zero": unfolds["twice_add_zero"]}}))
+        rw = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "unfolds/out"), str(t / "unfolds.json")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        rw_url = rw.stdout.readline().strip()
+        asked = root / "tests/match/Unfolds.lean"
+        closed_rw = [(unfolds["twice_add_zero"][2], unfolds["twice_add_zero"][1])]
+        out, _ = tactic(asked, "cronch.pull=true", "cronch.quick=false", f"cronch.node={rw_url}",
+                        f"cronch.answers={t / 'unfolds-answers'}")
+        solves = stop(rw)["solves"]
+        yield "a definition's unfolding lemma is the file's own", (
+            "twice.eq_1" in unfolds and CLOSED.findall(out) == closed_rw and "sorryAx" not in out and solves == 1
+        ), f"{out}\n  {solves} solves"
+        out, _ = tactic(asked, "cronch.quick=false", f"cronch.answers={t / 'unfolds-answers'}")
+        yield "a definition's unfolding lemma, offline", CLOSED.findall(out) == closed_rw and "sorryAx" not in out, out
         out, ok = tactic(root / "tests/match/Alike.lean")
         yield "lemmas that look alike", (
             ok and all(f"{n}: some ({t})" in out for n, t in [

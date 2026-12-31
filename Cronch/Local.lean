@@ -67,6 +67,19 @@ def states (env : Environment) (exported : LeanExport.ExportedEnv) (names : Std.
         (renameExpr (fun n => (knownName env names m n).getD n) c.type) d.type
     | none => false
 
+/-- The lemma that unfolds a definition of the file and says what the answer's goal `c` does, if
+there is one: `rw [foo]` uses `foo.eq_1`, which Lean makes when it is first asked for. -/
+def unfolding (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
+    (c : ConstantInfo) : MetaM (Option Name) := do
+  let some (_, lhs, _) := c.type.getForallBody.eq? | return none
+  let .const f _ := lhs.getAppFn | return none
+  let some f := knownName (← getEnv) names {} f | return none
+  let lemmas := ((← getEqnsFor? f).getD #[]) ++ (← getUnfoldEqnFor? f (nonRec := true)).toArray
+  let env ← getEnv
+  return lemmas.find? fun n => match env.find? n with
+    | some (.thmInfo v) => states env exported names c v
+    | _ => false
+
 /-- For each of `goals`, axioms of `exported`, a theorem of the file with its statement, if there
 is one that doesn't rest on `sorry`. One walk of the file's theorems: on Mathlib that is half a
 million, so each is compared only with the goals of its outline. -/
@@ -94,6 +107,9 @@ def findLocal (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
   for (g, n) in seen ++ hidden do
     if found.contains g then continue
     unless (← axioms n).contains ``sorryAx do found := found.insert g n
+  for (g, c) in goals do
+    unless found.contains g do
+      if let some n ← (unfolding exported names c).run' then found := found.insert g n
   return found
 
 /-- `type`, a statement in the answer's names, as Lean prints it in the file's. -/

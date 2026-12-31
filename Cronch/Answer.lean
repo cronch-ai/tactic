@@ -404,7 +404,9 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     for line in (← IO.FS.readFile found).splitOn "\n" do
       if let g :: n@(_ :: _) := line.splitOn " " then
         let n := readName (" ".intercalate n)
-        let n ← if env.contains n then pure n else
+        -- `foo.eq_1` is made when it is first asked for.
+        if isReservedName env n then executeReservedNameAction n
+        let n ← if (← getEnv).contains n then pure n else
           withOptions (Elab.async.set · false) (copyHidden (← readEnv) under n)
         names := names.insert (Name.mkSimple g) n
   let [c, g] := pairs.getLast!.splitOn " " | throwError "cronch: {dir}/pairs: {pairs.getLast!}"
