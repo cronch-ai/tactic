@@ -42,6 +42,7 @@ fn main() {
         [v] if v == "--version" => println!("cronch {}", env!("CARGO_PKG_VERSION")),
         [cmd] if cmd == "login" => login(API),
         [cmd, api] if cmd == "login" => login(api),
+        [cmd] if cmd == "key" => println!("{}", signed::public_key(&own_key().1)),
         [cmd, node, goal, objects, answer] if cmd == "answer" || cmd == "one" => {
             let goal = Hash::from_str(goal).unwrap_or_else(|_| fail(&format!("{goal} isn't a CID")));
             let mut asker = Asker {
@@ -66,6 +67,7 @@ fn main() {
         _ => {
             eprintln!("usage: cronch answer <node URL> <goal> <objects dir> <answer dir>");
             eprintln!("       cronch login [<API URL>]");
+            eprintln!("       cronch key");
             exit(2);
         }
     }
@@ -353,24 +355,16 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `cronch key` prints this machine's public key, made first if there is none, in `signed/v1`'s
+/// text form: what an agent signed in to cronch.org's MCP registers with `register_key`, in place
+/// of `cronch login`.
+///
 /// `cronch login`: makes a key on this machine, unless there is one, and registers its public half
 /// to the user named by an API key from cronch.org/app (`POST /keys`), read from `$CRONCH_API_KEY`
 /// or the first line of standard input. The API key is used once and not kept. Logging in again
 /// registers the same key, which changes nothing.
 fn login(api: &str) {
-    let path = key_path().unwrap_or_else(|| fail("no config directory: set CRONCH_KEY to a file path"));
-    let key = read_key().unwrap_or_else(|| {
-        let mut ed25519 = [0u8; 32];
-        let mut ml_dsa_65 = [0u8; 32];
-        getrandom::fill(&mut ed25519).and_then(|_| getrandom::fill(&mut ml_dsa_65))
-            .unwrap_or_else(|e| fail(&e.to_string()));
-        let text = format!("ed25519 {}\nml-dsa-65 {}\n", hex(&ed25519), hex(&ml_dsa_65));
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
-        }
-        write_private(&path, text.as_bytes());
-        PerAlgorithm::new(Some(ed25519), Some(ml_dsa_65)).expect("two seeds")
-    });
+    let (path, key) = own_key();
     let api_key = std::env::var("CRONCH_API_KEY").ok().filter(|k| !k.is_empty()).unwrap_or_else(|| {
         eprintln!("Paste an API key from https://cronch.org/app, then press Enter:");
         let mut line = String::new();
@@ -390,6 +384,24 @@ fn login(api: &str) {
         Err(ureq::Error::StatusCode(409)) => fail(&format!("another account holds the key in {}, or yours has 16 keys", path.display())),
         Err(e) => fail(&format!("{url}: {e}")),
     }
+}
+
+/// This machine's key file and its key, made there first if there is none.
+fn own_key() -> (PathBuf, SecretKey) {
+    let path = key_path().unwrap_or_else(|| fail("no config directory: set CRONCH_KEY to a file path"));
+    let key = read_key().unwrap_or_else(|| {
+        let mut ed25519 = [0u8; 32];
+        let mut ml_dsa_65 = [0u8; 32];
+        getrandom::fill(&mut ed25519).and_then(|_| getrandom::fill(&mut ml_dsa_65))
+            .unwrap_or_else(|e| fail(&e.to_string()));
+        let text = format!("ed25519 {}\nml-dsa-65 {}\n", hex(&ed25519), hex(&ml_dsa_65));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+        }
+        write_private(&path, text.as_bytes());
+        PerAlgorithm::new(Some(ed25519), Some(ml_dsa_65)).expect("two seeds")
+    });
+    (path, key)
 }
 
 /// Writes `bytes` to `path`, readable only by its owner where the system has such modes.

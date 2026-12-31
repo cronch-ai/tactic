@@ -46,8 +46,9 @@ the next build translates it from the file. The goal of tests/KeptUnfolds.lean, 
 unfolds a definition of the file, is closed on the next build too.
 
 Login: a node that answers only keys registered with it leaves tests/Holes.lean's goal open until
-`cronch login` registers this machine's key, then closes it. A key file that can't be read is an
-error that names it, not a missing key.
+`cronch login` registers this machine's key, then closes it; so does the key `cronch key` prints,
+registered by hand as an MCP agent registers it (`register_key`). A key file that can't be read is
+an error that names it, not a missing key.
 
 Data: a goal whose type is data, `{ f : Nat → Nat // spec f }` (tests/data/), is named; a program
 for it kept by hand closes it on the next build, checked by the kernel, which evaluates it, and
@@ -75,7 +76,7 @@ python3 scripts/test.py  (after `lake build` and `cargo build --release` in help
 `leanexport` from the toolchain and the protocol's tools from scripts/protocol.sh)
 """
 
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, urllib.request
 
 root = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root / "scripts"))
@@ -683,8 +684,21 @@ def login():
         yield "a key file that isn't text: the goal is open, and says why", (
             OPEN.findall(out) == [goal] and str(unreadable) in out and "signed/v1:required" not in out), out
         out = ask()
-        stop(node)
         yield "logged in, the node's answer closes the goal", CLOSED.findall(out) == [(goal, construction)], out
+        # An agent's login: `cronch key` prints the public key it registers itself (MCP `register_key`).
+        agent = t / "agent/key"
+        printed = subprocess.run(["cronch", "key"], capture_output=True, text=True, env=os.environ | {"CRONCH_KEY": str(agent)})
+        again = subprocess.run(["cronch", "key"], capture_output=True, text=True, env=os.environ | {"CRONCH_KEY": str(agent)})
+        yield "cronch key makes one key and prints its public half", (
+            printed.returncode == 0 and printed.stdout == again.stdout and agent.stat().st_mode & 0o777 == 0o600
+            and printed.stdout.strip() not in agent.read_text()), printed
+        registered = urllib.request.urlopen(urllib.request.Request(
+            f"{url.rstrip('/')}/keys", data=json.dumps({"key": printed.stdout.strip()}).encode(), method="POST",
+            headers={"authorization": "Bearer test-api-key", "content-type": "application/json"}))
+        out = ask(agent)
+        stop(node)
+        yield "the printed key, registered, closes the goal", (
+            registered.status in (200, 201) and CLOSED.findall(out) == [(goal, construction)]), out
 
 
 def heartbeats():

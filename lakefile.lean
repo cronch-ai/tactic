@@ -2,7 +2,7 @@ import Lake
 open Lake DSL System
 
 package cronch where
-  version := v!"0.15.1"
+  version := v!"0.16.0"
 
 /-- The answers of the project that uses `by cronch` (`.cronch/answers` in the workspace's root
 folder), as a build input: adding, changing or removing an answer rebuilds every file that imports
@@ -61,13 +61,23 @@ lean_lib Cronch where
   moreLinkArgs := #["-lLeanExport"]
   needs := #[answers, tools]
 
-/-- `lake script run cronch/login`: `cronch login` with the helper the lakefile downloaded, or else
-the one on `PATH`, for a project whose only `cronch` is the download. -/
-script login (args) do
+/-- The helper the lakefile downloaded, or else the one on `PATH`, for a project whose only
+`cronch` is the download. -/
+def helper : ScriptM String := do
   let mut cmd := "cronch"
   if let some pkg ← findPackageByName? `cronch then
     let version := (← IO.FS.readFile (pkg.dir / "protocol-release")).splitOn "\n" |>.head!.trimAscii
     let bin := pkg.dir / ".lake" / s!"protocol-{version}" / "cronch"
     if ← bin.pathExists then cmd := bin.toString
-  let child ← IO.Process.spawn { cmd, args := #["login"] ++ args.toArray }
+  return cmd
+
+/-- `lake script run cronch/login`: `cronch login` with `helper`. -/
+script login (args) do
+  let child ← IO.Process.spawn { cmd := ← helper, args := #["login"] ++ args.toArray }
+  return (← child.wait)
+
+/-- `lake script run cronch/key`: `cronch key` with `helper`, this machine's public key, for an
+agent to register through cronch.org's MCP (`register_key`) in place of logging in. -/
+script key do
+  let child ← IO.Process.spawn { cmd := ← helper, args := #["key"] }
   return (← child.wait)
