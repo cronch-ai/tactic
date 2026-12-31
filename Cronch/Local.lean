@@ -72,7 +72,13 @@ is one that doesn't rest on `sorry`. One walk of the file's theorems: on Mathlib
 million, so each is compared only with the goals of its outline. -/
 def findLocal (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
     (goals : Array Name) : CoreM (Std.HashMap Name Name) := do
-  let env ← getEnv
+  let env ← readEnv
+  let own ← getEnv
+  -- An import's theorem is read with its proof, or one that rests on `sorry` would look proved.
+  let axioms (n : Name) : CoreM (Array Name) := do
+    match (← privateImports.get).filter fun e => own.header.isModule && e.contains n with
+    | some e => withEnv e (collectAxioms n)
+    | none => collectAxioms n
   let goals := goals.filterMap fun g => exported.constMap[g]?.map fun c => (g, c)
   let mut outlined : Std.HashMap (Nat × Nat) (Array (Name × ConstantInfo)) := {}
   for (g, c) in goals do
@@ -83,9 +89,11 @@ def findLocal (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
       if states env exported names c v then out.push (g, n) else out
     | _ => out
   let mut found : Std.HashMap Name Name := {}
-  for (g, n) in candidates do
+  -- One the file sees first: one it doesn't has to be copied (`copyHidden`).
+  let (seen, hidden) := candidates.partition fun (_, n) => own.contains n
+  for (g, n) in seen ++ hidden do
     if found.contains g then continue
-    unless (← collectAxioms n).contains ``sorryAx do found := found.insert g n
+    unless (← axioms n).contains ``sorryAx do found := found.insert g n
   return found
 
 /-- `type`, a statement in the answer's names, as Lean prints it in the file's. -/

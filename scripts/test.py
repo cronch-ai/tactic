@@ -13,7 +13,9 @@ answer with one byte changed, fails the build; and the build of a file whose pro
 the answer rests on no axiom the same proof with `sorry` filled in by hand doesn't. Asked of a
 node that holds tests/store/TwoMulSelf.lean's proof and none of the library's, it closes
 tests/Local.lean's goal, each library lemma the proof cites being the file's own; without the
-proof of a lemma neither has, the goal stays open and the warning states that lemma. Of two
+proof of a lemma neither has, the goal stays open and the warning states that lemma. A `module`
+file (tests/module/Answers.lean) does the same, and closes a goal whose proof cites a theorem the
+library keeps private. Of two
 theorems that differ only in which of two structures of one type they are about, or of two that
 differ only by name, or in the order of their universes (tests/match/Alike.lean), each is found for
 its own statement; and one is found for a statement that names a definition's twin. Asked about
@@ -271,6 +273,30 @@ def answers():
         ), f"{out}\n  {solves} solves, {fetches} fetches"
         out, _ = tactic(local, "cronch.quick=false", f"cronch.answers={t / 'local-answers'}")
         yield "library lemmas, offline", CLOSED.findall(out) == closed and "sorryAx" not in out, out
+        # The same from a `module` file, which sees its imports' theorems as axioms, and not at all
+        # the private one that tests/store/Hidden.lean's proof cites.
+        (t / "hidden").mkdir()
+        hidden = translate(root / "tests/store/Hidden.lean", ["cites_hidden"], t / "hidden")
+        shutil.copytree(t / "self/out", t / "hidden/out", dirs_exist_ok=True)
+        (t / "both.json").write_text(json.dumps(
+            {"refs": {**own_refs, "cites_hidden": hidden["refs"]["cites_hidden"]}}))
+        both = subprocess.Popen(["node", str(node_dir / "node.mjs"), str(t / "hidden/out"), str(t / "both.json")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        both_url = both.stdout.readline().strip()
+        module = root / "tests/module/Answers.lean"
+        closed_both = closed + [(hidden["refs"]["cites_hidden"][2], hidden["refs"]["cites_hidden"][1])]
+        out, _ = tactic(module, "cronch.pull=true", "cronch.quick=false", f"cronch.node={both_url}",
+                        f"cronch.answers={t / 'module-answers'}")
+        solves = stop(both)["solves"]
+        yield "a module file's library lemmas, private ones too", (
+            CLOSED.findall(out) == closed_both and "sorryAx" not in out and solves == 3
+        ), f"{out}\n  {solves} solves"
+        kept_lemmas = (t / "module-answers" / closed_both[1][0] / "local")
+        yield "the private lemma is named in the kept answer", (
+            kept_lemmas.exists() and "add_assoc" in kept_lemmas.read_text()
+        ), kept_lemmas.read_text() if kept_lemmas.exists() else "no local"
+        out, _ = tactic(module, "cronch.quick=false", f"cronch.answers={t / 'module-answers'}")
+        yield "a module file's answers, offline", CLOSED.findall(out) == closed_both and "sorryAx" not in out, out
         out, ok = tactic(root / "tests/match/Alike.lean")
         yield "lemmas that look alike", (
             ok and all(f"{n}: some ({t})" in out for n, t in [

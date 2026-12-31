@@ -128,6 +128,10 @@ def fillEnv (env : Environment) : IO Environment := do
   | .ok k => return Environment.ofKernelEnv k
   | .error _ => throw <| IO.userError "cronch: can't add this file's declarations to its imports"
 
+/-- The environment to read the file's constants in: a `module` file's own shows its imports'
+theorems as axioms, and hides the bodies of some definitions. -/
+def readEnv : CoreM Environment := do fillEnv (← getEnv)
+
 /-- The `lean4export` lines of a theorem named `aux` of type `spec` whose value is `value`, or
 `sorry`, with the built-ins and every constant they use. -/
 def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none) :
