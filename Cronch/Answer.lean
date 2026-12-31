@@ -84,7 +84,7 @@ Translation keeps no names of definitions, so definitions that differ only by na
 `outParam` and `semiOutParam` are one definition. Such a CID is left out: it
 names no one constant of the file. `placement` decides which of the rest are the file's. -/
 def fileNames (summary : Json) : CoreM (Std.HashMap Name Name) := do
-  let env ← getEnv
+  let env ← readEnv
   let some (refs : Std.TreeMap.Raw String Json) := (summary.getObjValD "refs").getObj?.toOption
     | throwError "cronch: the translator's summary has no refs"
   let refs := refs.toList.map fun (n, r) => (n.toName, r)
@@ -204,7 +204,7 @@ that share a CID, such as `WithBot` and `WithTop`, either will do (`twins`).
 A wrong one makes the kernel reject the answer, never accept a wrong one. -/
 partial def learnNames (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name) :
     CoreM (Std.HashMap Name Name) := do
-  let env ← getEnv
+  let env ← readEnv
   let known := knownName env names
   let go := matchNames env exported names
   -- Each constant whose file name is known, its type read beside the file's.
@@ -241,13 +241,15 @@ file's. Same names and another type make another constant: it goes under `under`
 anything whose type names it. A constructor or recursor goes where its inductive goes. -/
 def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name)
     (under : Name) : CoreM (Name → Name) := do
-  let env ← getEnv
+  let env ← readEnv
+  -- The answer is added to the file, so it can use only what the file sees.
+  let own ← getEnv
   let owner (n : Name) : Name := match exported.constMap[n]? with
     | some (.ctorInfo v) => v.induct
     | some (.recInfo v) => v.all.headD n
     | _ => n
   let file (n : Name) : Option Name :=
-    match knownName env names {} n with
+    match (knownName env names {} n).filter own.contains with
     | some m => some m
     | none => match exported.constMap[n]? with
       -- A recursor is named after its inductive, whose name may be learned and not given.
@@ -271,14 +273,36 @@ def placement (exported : LeanExport.ExportedEnv) (names : Std.HashMap Name Name
     if members.all fun m => same m && (ctors m).all same then kept := tried
   return place kept
 
-/-- Adds the declarations of `exported` to the environment, each named by `f`, in their order,
-skipping those the environment has. The kernel checks each; an axiom the environment lacks is
+/-- The constants of `exported` that `thm` needs added, each placed by `f`: what it reaches, not
+entering a constant the file has. What only the file's own definitions use is none of them. -/
+def needed (exported : LeanExport.ExportedEnv) (f : Name → Name) (thm : Name) :
+    CoreM NameSet := do
+  let env ← getEnv
+  let mut need : NameSet := {}
+  let mut todo := [thm]
+  while !todo.isEmpty do
+    let n := todo.head!
+    todo := todo.tail!
+    if need.contains n || env.contains (f n) then continue
+    let some c := exported.constMap[n]? | continue
+    need := need.insert n
+    let group := match c with
+      | .ctorInfo v => [v.induct]
+      | .recInfo v => v.all
+      | .inductInfo v => v.all
+      | _ => []
+    todo := c.getUsedConstantsAsSet.toList ++ group ++ todo
+  return need
+
+/-- Adds the declarations `need` of `exported` to the environment, each named by `f`, in their
+order, skipping those the environment has. The kernel checks each; an axiom the environment lacks is
 refused, so an answer can prove nothing by assuming it. Constructors and recursors are the
 kernel's own, made with their inductive. -/
-def addExported (exported : LeanExport.ExportedEnv) (f : Name → Name) : CoreM Unit := do
+def addExported (exported : LeanExport.ExportedEnv) (need : NameSet) (f : Name → Name) :
+    CoreM Unit := do
   let ty (c : ConstantInfo) := renameExpr f c.type
   for n in exported.constOrder do
-    if (← getEnv).contains (f n) then continue
+    if !need.contains n || (← getEnv).contains (f n) then continue
     let some c := exported.constMap[n]? | continue
     match c with
     | .defnInfo v => addDecl <| .defnDecl { v with
@@ -299,6 +323,26 @@ def addExported (exported : LeanExport.ExportedEnv) (f : Name → Name) : CoreM 
     | .ctorInfo _ | .recInfo _ => pure ()
     | .axiomInfo _ | .quotInfo _ =>
       throwError "cronch: the answer rests on {f n}, an axiom this file doesn't have"
+
+/-- The file's name for the import's constant `n`: its own, or if the file can't see it, as a
+`module` file can't see the lemmas `simp` makes in Mathlib's private parts, that of a copy added
+under `under`, with copies of what it uses. The kernel checks each. -/
+partial def copyHidden (from' : Environment) (under n : Name) : CoreM Name := do
+  if (← getEnv).contains n then return n
+  let copy := under.str n.toString
+  if (← getEnv).contains copy then return copy
+  let some c := from'.find? n | throwError "cronch: the answer uses {n}, which this file's imports lack"
+  let mut names : Std.HashMap Name Name := {}
+  for u in c.getUsedConstantsAsSet do
+    unless (← getEnv).contains u do names := names.insert u (← copyHidden from' under u)
+  let rename := renameExpr fun u => names.getD u u
+  match c with
+  | .thmInfo v => addDecl <| .thmDecl { v with
+      name := copy, type := rename v.type, value := rename v.value, all := [copy] }
+  | .defnInfo v => addDecl <| .defnDecl { v with
+      name := copy, type := rename v.type, value := rename v.value, all := [copy] }
+  | _ => throwError "cronch: the answer uses {n}, which this file can't see"
+  return copy
 
 /-- `n` as JSON, one string or number for each of its components. `String.toName` doesn't read back
 what `Name.toString` writes for a name with macro scopes, as some of Mathlib's theorems have. -/
@@ -352,12 +396,17 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     match proves[(c, g)]? with
     | some n => names := names.insert (Name.mkSimple g) n
     | none => composed := composed.push (c, g)
+  -- Inside a declaration, Lean adds only constants under its name.
+  let under := env.asyncPrefix?.getD .anonymous ++ `cronch
   -- The file's theorems `Cronch/Local.lean` found for goals the answer cites.
   let found := dir / "local"
   if ← found.pathExists then
     for line in (← IO.FS.readFile found).splitOn "\n" do
       if let g :: n@(_ :: _) := line.splitOn " " then
-        names := names.insert (Name.mkSimple g) (readName (" ".intercalate n))
+        let n := readName (" ".intercalate n)
+        let n ← if env.contains n then pure n else
+          withOptions (Elab.async.set · false) (copyHidden (← readEnv) under n)
+        names := names.insert (Name.mkSimple g) n
   let [c, g] := pairs.getLast!.splitOn " " | throwError "cronch: {dir}/pairs: {pairs.getLast!}"
   composed := composed.push (c, g)
   let skipped := names
@@ -380,8 +429,6 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
     let lines := out.stdout.splitOn "\n" |>.filter (· ≠ "")
     if lines.length != composed.size then
       throwError "cronch: {compose} answered {lines.length} of {composed.size} pairs in {dir}"
-    -- Inside a declaration, Lean adds only constants under its name.
-    let under := (← getEnv).asyncPrefix?.getD .anonymous ++ `cronch
     let mut last := (Name.anonymous, "")
     for (line, (c, g)) in lines.zip composed.toList do
       let pair := s!"{c} {g}"
@@ -395,9 +442,19 @@ def addAnswer (dir objects : System.FilePath) (summary : Json) : CoreM (Name × 
       let thm := (Name.mkSimple c).str g
       -- Names learned from one pair hold for the next: the answer's names are its objects'.
       names := (← learnNames exported names).fold (·.insert) names
-      let place ← placement exported names under
+      let mut place ← placement exported names under
+      let mut need ← needed exported place thm
+      -- The file's names for the lemmas it needs can be ones the file can't see.
+      let hidden := need.toList.filterMap fun n => match exported.constMap[n]? with
+        | some (.axiomInfo _) => names[n]?.map (n, ·)
+        | _ => none
+      unless hidden.isEmpty do
+        for (n, m) in hidden do
+          names := names.insert n (← withOptions (Elab.async.set · false) (copyHidden (← readEnv) under m))
+        place ← placement exported names under
+        need ← needed exported place thm
       -- Checked now, so that nothing is said to be checked before the kernel has.
-      withOptions (Elab.async.set · false) (addExported exported place)
+      withOptions (Elab.async.set · false) (addExported exported need place)
       names := names.insert (Name.mkSimple g) (place thm)
       last := (place thm, c)
     return last

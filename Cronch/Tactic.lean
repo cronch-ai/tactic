@@ -79,7 +79,10 @@ where closeGoal (hints : Array Name) : TacticM Unit := do
     let mut answered ← dir.pathExists
     let mut why := ""
     if !answered && (← mayAsk) then
+      -- Reading the file's half a million theorems isn't the work of what comes after it.
+      let heartbeats ← IO.getNumHeartbeats
       let said ← askOnly cid objects dir summary
+      IO.setNumHeartbeats heartbeats
       why := said.getD ""
       if said.isNone then
         -- An answer just asked for that can't be used here is not kept, and the goal goes on as if
