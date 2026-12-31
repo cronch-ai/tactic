@@ -40,10 +40,10 @@ doesn't mention (one of them a `let`'s value), are closed by quick tactics.
 
 Kept: tests/Kept.lean's goal, which `grind` proves through a theorem whose statement cites a goal
 two of Lean's theorems prove, is closed on the next build by the answer it kept, in a plain file
-and in a `module` file; the answer is one object, the proof: what else it reaches the file has, so
-only its names are kept, and the next build translates it from the file. The goal
-of tests/KeptUnfolds.lean, whose proof unfolds a definition of the file, is closed on the next build
-too.
+and in a `module` file; the answer is one object, the proof (in the `module` file, with the proofs of
+the private theorems it cites): what else it reaches the file has, so only its names are kept, and
+the next build translates it from the file. The goal of tests/KeptUnfolds.lean, whose proof
+unfolds a definition of the file, is closed on the next build too.
 
 Login: a node that answers only keys registered with it leaves tests/Holes.lean's goal open until
 `cronch login` registers this machine's key, then closes it. A key file that can't be read is an
@@ -482,8 +482,9 @@ def kept():
             # With those proofs left out, 688. With what the file has left to the file, the proof alone.
             files = [f for d in kept_dir.iterdir() if d.is_dir() for f in d.iterdir()] if kept_dir.exists() else []
             objects = [f for f in files if f.name.startswith("bafy")]
+            # A `module` file can't use an import's private theorems, so their proofs are kept too.
             yield f"{label}the answer is the proof, and the names of what the file has", \
-                len(objects) == 1 and sum(f.stat().st_size for f in files) < 50_000, \
+                (label or len(objects) == 1) and sum(f.stat().st_size for f in files) < 50_000, \
                 ", ".join(f"{f.name} {f.stat().st_size}" for f in files)
             out, ok = tactic(path, "cronch.quick=false", f"cronch.answers={kept_dir}")
             yield f"{label}the next build closes it with the kept answer", ok and CLOSED.findall(out) == found, out

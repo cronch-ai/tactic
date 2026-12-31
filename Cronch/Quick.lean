@@ -203,10 +203,15 @@ def saveAnswer (spec : Expr) (us : List Name) (proof : Expr) (goal : String)
           pairs := pairs.push (c, g)
     pairs := pairs.push (construction, goal)
     IO.FS.createDirAll dir
-    for e in ← out.readDir do
-      if reached.contains e.fileName && !made.contains e.fileName &&
-          !(← (objects / e.fileName).pathExists) then
-        IO.FS.writeBinFile (dir / e.fileName) (← IO.FS.readBinFile e.path)
+    -- The next build has the objects of the goal's own translation from the little its ID depends
+    -- on (`withGoal`), not `objects`, when the answer has `from-file`.
+    let write (goalObjects : System.FilePath) : MetaM Unit := do
+      for e in ← out.readDir do
+        if reached.contains e.fileName && !made.contains e.fileName &&
+            !(← (goalObjects / e.fileName).pathExists) then
+          IO.FS.writeBinFile (dir / e.fileName) (← IO.FS.readBinFile e.path)
+    if fromFile.isEmpty then write objects
+    else withGoal spec us (whole := false) fun _ _ goalObjects => write goalObjects
     unless fromFile.isEmpty do
       IO.FS.writeFile (dir / "from-file") <| String.join (fromFile.toList.map (nameJson · ++ "\n"))
     -- Only the names of objects the answer reaches, and that the build doesn't get from the file's
