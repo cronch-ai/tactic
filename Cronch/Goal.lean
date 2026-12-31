@@ -80,9 +80,9 @@ def declOf (find? : Name → Option ConstantInfo) (ci : ConstantInfo) : Option D
       | _ => none) v.isUnsafe
   | _ => none
 
-/-- `k` with the constants `names` of `own`, each after the constants of `own` it uses. Each is
+/-- `k` with the constants `names` of those `own` finds, each after the ones it uses. Each is
 begun once: a type and its constructors use each other, as do mutual definitions. -/
-partial def addOwn (own : Kernel.Environment) (names : List Name) (k : Kernel.Environment) :
+partial def addOwn (own : Name → Option ConstantInfo) (names : List Name) (k : Kernel.Environment) :
     Except Kernel.Exception Kernel.Environment :=
   (·.2) <$> go names ({}, k)
 where
@@ -90,21 +90,21 @@ where
       Except Kernel.Exception (NameSet × Kernel.Environment) :=
     names.foldlM (init := s) fun (begun, k) n => do
       if begun.contains n || (k.find? n).isSome then return (begun, k)
-      let some ci := own.find? n | return (begun, k)
+      let some ci := own n | return (begun, k)
       let begun := begun.insert n
       match ci with
       | .ctorInfo v => return ← go [v.induct] (begun, k)
       | .recInfo v => return ← go v.all (begun, k)
       | _ => pure ()
       let ctorTypes := match ci with
-        | .inductInfo v => v.all.flatMap fun i => match own.find? i with
+        | .inductInfo v => v.all.flatMap fun i => match own i with
             | some (.inductInfo i) => i.ctors.flatMap fun c =>
-                (own.find? c).map (·.type.getUsedConstants.toList) |>.getD []
+                (own c).map (·.type.getUsedConstants.toList) |>.getD []
             | _ => []
         | _ => []
       let (begun, k) ← go (ci.getUsedConstantsAsSet.toList ++ ctorTypes) (begun, k)
       if (k.find? n).isSome then return (begun, k)
-      match declOf own.find? ci with
+      match declOf own ci with
       | some d => return (begun, ← k.addDeclWithoutChecking d)
       | none => return (begun, k)
 
@@ -125,7 +125,7 @@ def fillEnv (env : Environment) : IO Environment := do
       pure e
   let env := env.setExporting false
   let names := env.constants.map₂.foldl (fun ns n _ => n :: ns) []
-  match addOwn env.toKernelEnv names base.toKernelEnv with
+  match addOwn env.toKernelEnv.find? names base.toKernelEnv with
   | .ok k => return Environment.ofKernelEnv k
   | .error _ => throw <| IO.userError "cronch: can't add this file's declarations to its imports"
 
@@ -215,6 +215,57 @@ partial def dumpGoal (env : Environment) (aux : Name) : IO Unit := do
     modify ({ · with ignoreMissing := true })
     go aux
 
+/-- `dumpGoal` in this process, which imports what a `module` file does but is none, so it sees their
+private parts: run by `dumpGoalApart`, with the file's own constants in the file `CRONCH_OWN`.
+Writes to the file `CRONCH_OUT`: printed, the lines would be a message, which Lean lays out slowly. -/
+def dumpGoalHere (aux : Name) : CoreM Unit := do
+  let some own ← IO.getEnv "CRONCH_OWN" | throwError "cronch: no CRONCH_OWN"
+  let some out ← IO.getEnv "CRONCH_OUT" | throwError "cronch: no CRONCH_OUT"
+  let (data, _) ← readModuleData own
+  let known : NameMap ConstantInfo := data.constants.foldl (fun m c => m.insert c.name c) {}
+  match addOwn known.find? data.constNames.toList (← getEnv).toKernelEnv with
+  | .ok k =>
+    let h ← IO.FS.Handle.mk out .write
+    discard <| IO.setStdout (.ofHandle h)
+    dumpGoal (Environment.ofKernelEnv k) aux
+    h.flush
+  | .error _ => throwError "cronch: can't add the file's declarations to its imports"
+
+/-- The compiled libraries of this package that this process has loaded, in the order they were:
+without them another process interprets the tactic, many times slower. Empty where `/proc` isn't. -/
+def ownLibraries : IO (Array String) := do
+  try
+    let maps ← IO.FS.readFile "/proc/self/maps"
+    return maps.splitOn "\n" |>.foldl (init := #[]) fun libs line =>
+      let path := (line.dropWhile (· != '/')).toString
+      if (path.splitOn "/libcronch_").length > 1 && path.endsWith ".so" && !libs.contains path then
+        libs.push path else libs
+  catch _ => return #[]
+
+/-- What `dumpGoal` writes for `aux` of the `module` file whose environment is `env`, from a Lean
+process of its own; none if that fails. This process has the imports loaded without their private
+parts. Loading them again beside those, as `fillEnv` does, takes 8 GB with Mathlib, since Lean
+copies the files it can't map to their address twice. A new process maps them. -/
+def dumpGoalApart (env : Environment) (aux : Name) : IO (Option String) := do
+  let env := env.setExporting false
+  let constants := env.constants.map₂.foldl (fun cs _ c => cs.push c) #[]
+  try IO.FS.withTempDir fun dir => do
+    let own := dir / "own.olean"
+    saveModuleData own env.mainModule {
+      isModule := false, imports := #[], constNames := constants.map (·.name), constants
+      extraConstNames := #[], entries := #[] }
+    let file := dir / "goal.lean"
+    let imports := env.imports.toList.map fun i => s!"import {i.module}\n"
+    IO.FS.writeFile file <| String.join imports ++
+      s!"import Cronch.Goal\n#eval Cronch.dumpGoalHere `{aux}\n"
+    let lines := dir / "goal.ndjson"
+    let out ← IO.Process.output {
+      cmd := (← IO.appPath).toString, args := (← ownLibraries).map (s!"--load-dynlib={·}") |>.push file.toString
+      env := #[("CRONCH_OWN", some own.toString), ("CRONCH_OUT", some lines.toString)] }
+    if out.exitCode != 0 then return none
+    return some (← IO.FS.readFile lines)
+  catch _ => return none
+
 /-- The `lean4export` lines of a theorem named `aux` of type `spec` whose value is `value`, or
 `sorry`, with the built-ins and every constant they use: unless `whole`, by `dumpGoal`. -/
 def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none)
@@ -229,6 +280,8 @@ def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr 
     -- Not the file's own `sorry`, so not warned of.
     withOptions (fun o => (warn.sorry.set o false) |> (debug.skipKernelTC.set · !prop)) do
       addDecl <| .thmDecl { name := aux, levelParams := us, type := spec, value }
+    if !whole && (← getEnv).header.isModule && (← privateImports.get).isNone then
+      if let some out ← dumpGoalApart (← getEnv) aux then return out
     let env ← fillEnv (← getEnv)
     -- Exporting all a Mathlib goal uses allocates a lot, which Lean counts as heartbeats; it isn't
     -- elaboration, so they are given back, or the next step of `cronch` runs out.

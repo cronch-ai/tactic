@@ -56,6 +56,8 @@ composing it, in a plain file and in a `module` file. It doesn't when a definiti
 byte of the answer, changed or the answer is gone; and with another proof or a broken file in the
 cache, the answer itself closes the goal. The other parts remember nothing.
 
+Apart: the export that names a `module` file's goal is the same from a Lean process of its own.
+
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
@@ -481,6 +483,29 @@ def kept():
         yield "the next build closes it too", ok and CLOSED.findall(out) == found, out
 
 
+def apart():
+    """A `module` file's goal is named in a Lean process of its own. Naming it falls back to this
+    one if that fails, so whether it works shows only by asking it."""
+    with tempfile.TemporaryDirectory() as t:
+        path = pathlib.Path(t) / "Apart.lean"
+        path.write_text("""module
+public import Cronch
+public meta import Lean
+public meta import Cronch.Goal
+public def twice (n : Nat) : Nat := n + n
+public theorem left (n : Nat) : twice n = 2 * n := sorry
+public meta section
+open Lean Cronch in
+#eval show Elab.Command.CommandElabM Unit from do
+  let some lines ← dumpGoalApart (← getEnv) `left | throwError "it failed"
+  let whole := (← IO.FS.withIsolatedStreams (dumpGoal (← fillEnv (← getEnv)) `left)).1
+  let own : Bool := (lines.splitOn "twice").length > 1
+  logInfo m!"apart: {lines == whole}, {own}"
+""")
+        out, ok = tactic(path)
+        yield "a module file's goal exports the same in a process of its own", ok and "apart: true, true" in out, out
+
+
 def remembered():
     """A build that remembers an answer it checked closes the goal again without composing it, and
     only while the goal, the definitions it uses and the answer are the same."""
@@ -696,7 +721,7 @@ def main():
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
     for part, checks in [("answers", answers), ("login", login), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
-                         ("kept", kept), ("remembered", remembered), ("data", data), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
+                         ("kept", kept), ("apart", apart), ("remembered", remembered), ("data", data), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")
