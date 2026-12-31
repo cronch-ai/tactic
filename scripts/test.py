@@ -46,6 +46,9 @@ too.
 Login: a node that answers only keys registered with it leaves tests/Holes.lean's goal open until
 `cronch login` registers this machine's key, then closes it.
 
+Data: a goal whose type is data, `{ f : Nat → Nat // spec f }` (tests/data/), is named; a program
+for it kept by hand closes it on the next build, checked by the kernel, which evaluates it.
+
 Heartbeats: tests/Heartbeats.lean's two `cronch` goals elaborate under a `maxHeartbeats` that
 naming either one exceeds, since `cronch`'s own work isn't the declaration's.
 
@@ -575,6 +578,19 @@ def heartbeats():
         yield "two goals under maxHeartbeats 400", ok and "maximum number of heartbeats" not in out, out
 
 
+def data():
+    """A goal whose type is data: named, its program kept, and on the next build closed by it,
+    checked by the kernel, and run."""
+    with tempfile.TemporaryDirectory() as t:
+        kept_dir = pathlib.Path(t) / "answers"
+        out, ok = tactic(root / "tests/data/Keep.lean", f"cronch.answers={kept_dir}")
+        kept = re.findall(r"keep_answer: kept (bafy[a-z2-7]+) for (bafy[a-z2-7]+)", out)
+        yield "a program is kept as a data goal's answer", ok and len(kept) == 1, out
+        out, ok = tactic(root / "tests/data/Tool.lean", "cronch.quick=false", f"cronch.answers={kept_dir}")
+        yield "the next build closes the goal with it, and the kernel evaluates it", \
+            ok and bool(kept) and CLOSED.findall(out) == [kept[0][::-1]] and "error" not in out, out
+
+
 def main():
     failed = False
     for path in sorted((root / "tests").glob("*.lean")):
@@ -587,7 +603,7 @@ def main():
         if not ok:
             print(f"  tactic: {got}\n  fill:   {want}\n  expect: {expect}")
     for part, checks in [("answers", answers), ("login", login), ("quick", quick), ("hypotheses", hypotheses), ("unfold", unfold),
-                         ("kept", kept), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
+                         ("kept", kept), ("data", data), ("heartbeats", heartbeats), ("fresh", fresh), ("rebuilt", rebuilt)]:
         for name, ok, detail in checks():
             failed |= not ok
             print(f"{'ok  ' if ok else 'FAIL'} {part}: {name}")

@@ -137,9 +137,14 @@ def readEnv : CoreM Environment := do fillEnv (← getEnv)
 def exportSpec (spec : Expr) (us : List Name) (aux : Name) (value : Option Expr := none) :
     MetaM String := do
   let value ← match value with | some v => pure v | none => mkSorry spec false
+  -- A goal may be a type of data, such as `{ f : List Nat → List Nat // ... }`, whose
+  -- construction is a program. It is still exported as a theorem, which translation makes a goal
+  -- and its construction; Lean's kernel takes only propositions as theorems, so it isn't checked
+  -- here. The answer is checked when it is added, as a definition.
+  let prop ← isProp spec
   withoutModifyingEnv do
     -- Not the file's own `sorry`, so not warned of.
-    withOptions (warn.sorry.set · false) do
+    withOptions (fun o => (warn.sorry.set o false) |> (debug.skipKernelTC.set · !prop)) do
       addDecl <| .thmDecl { name := aux, levelParams := us, type := spec, value }
     let env ← fillEnv (← getEnv)
     -- Exporting all a Mathlib goal uses allocates a lot, which Lean counts as heartbeats; it isn't
